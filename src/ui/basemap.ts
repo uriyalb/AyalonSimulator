@@ -1,7 +1,7 @@
 // Shared map for the three questions: GIS background + the block's streets drawn from their cross-sections.
 import { at, offset, reverse, type Pt } from '../engine/geom';
 import type { Block, Seg, Strip, StripKind } from '../model/block';
-import { stripOffsets, treeDots } from '../model/block';
+import { stripOffsets, treeDots, segName } from '../model/block';
 
 export const C: Record<StripKind | 'land' | 'bld' | 'green' | 'road', string> = {
   land: '#f1ede3', bld: '#e3ded4', green: '#cfe6b8', road: '#ffffff',
@@ -110,7 +110,7 @@ export class BaseMap {
     ctx.font = `${Math.round(12 * this.dpr)}px Heebo, Arial, sans-serif`; ctx.textAlign = 'center';
     const done = new Set<string>();
     for (const seg of [...B.segs].sort((a, b) => b.len - a.len)) {
-      const name = seg.street === 'arm' ? seg.arm!.name : seg.street === 'lev' ? B.cfg.lev.name : B.cfg.streets[seg.street].name;
+      const name = segName(B, seg);
       if (done.has(name) || seg.len < 50) continue;
       done.add(name);
       const q = at(seg.poly, seg.len / 2), w = this.stripsOf(seg).reduce((a, s) => a + s.width, 0) / 2 + 4;

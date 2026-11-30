@@ -3,8 +3,8 @@
 // building entrances, bus stops and destinations, before and after.
 import type { Pt } from '../engine/geom';
 import { mkPoly, offset, cut, distToPoly, segIntersect, type Poly } from '../engine/geom';
-import type { Block, Seg, StreetId } from './block';
-import { TODAY, sidewalk } from './block';
+import type { Block, Seg } from './block';
+import { sidewalk, isInner, isArm, segName, innerStrips } from './block';
 
 export const WALK = 1.3; // m/s
 export interface PNode { id: number; p: Pt; gate?: boolean }
@@ -23,10 +23,12 @@ function addEdge(G: Graph, a: number, b: number, pts: Pt[], kind: PEdge['kind'],
   return e;
 }
 
+const pedOnly = (seg: Seg) => isInner(seg) && seg.inner!.dir === 'none';
 function walkHalf(B: Block, seg: Seg): { off: number; carriage: number } {
-  if (seg.street === 'arm') { const r = seg.arm!.row; return { off: r / 2 - 2, carriage: r - 8 }; }
-  if (seg.street === 'lev') return { off: 0, carriage: 0 };
-  const c = B.cfg.streets[seg.street as StreetId], s = TODAY[seg.street as StreetId];
+  if (isArm(seg)) { const r = seg.arm!.row; return { off: r / 2 - 2, carriage: r - 8 }; }
+  if (pedOnly(seg)) return { off: 0, carriage: 0 };
+  if (isInner(seg)) { const c = seg.inner!, sw = innerStrips(c.row, c.minWalk ?? 1.8, c.dir)[0].width; return { off: c.row / 2 - sw / 2, carriage: c.row - 2 * sw }; }
+  const c = B.cfg.streets[seg.street], s = B.today[seg.street];
   const sw = sidewalk(c, s);
   return { off: c.row / 2 - sw / 2, carriage: c.row - 2 * sw };
 }
@@ -53,14 +55,13 @@ export function baseGraph(B: Block): Graph {
   const sideEnd = new Map<string, number>(); // `${seg}:${side}:${a|b}` -> node
   for (const seg of B.segs) {
     const { off } = walkHalf(B, seg);
-    const sides: ('L' | 'R' | 'C')[] = seg.street === 'lev' ? ['C'] : ['L', 'R'];
+    const sides: ('L' | 'R' | 'C')[] = pedOnly(seg) ? ['C'] : ['L', 'R'];
     for (const side of sides) {
       const base = mkPoly(offset(seg.poly.pts, side === 'L' ? off : side === 'R' ? -off : 0));
       const pts = cut(base, setback(seg.a, seg), base.len - setback(seg.b, seg));
       const na = addNode(G, pts[0], B.gates.has(seg.a)), nb = addNode(G, pts[pts.length - 1], B.gates.has(seg.b));
       sideEnd.set(`${seg.id}:${side}:a`, na); sideEnd.set(`${seg.id}:${side}:b`, nb);
-      const st = seg.street === 'arm' ? seg.arm!.name : seg.street === 'lev' ? B.cfg.lev.name : B.cfg.streets[seg.street as StreetId].name;
-      addEdge(G, na, nb, pts, seg.street === 'lev' ? 'lev' : 'sidewalk', 0, { street: st });
+      addEdge(G, na, nb, pts, pedOnly(seg) ? 'lev' : 'sidewalk', 0, { street: segName(B, seg) });
     }
   }
   // corners and crossings
@@ -70,7 +71,7 @@ export function baseGraph(B: Block): Graph {
     const signal = !!B.cfg.corners[n];
     // outward left of an arm = segment-left if the junction is the segment's a end
     const endOf = (x: { seg: Seg; atA: boolean }, outward: 'left' | 'right') => {
-      if (x.seg.street === 'lev') return sideEnd.get(`${x.seg.id}:C:${x.atA ? 'a' : 'b'}`)!;
+      if (pedOnly(x.seg)) return sideEnd.get(`${x.seg.id}:C:${x.atA ? 'a' : 'b'}`)!;
       const side = (outward === 'left') === x.atA ? 'L' : 'R';
       return sideEnd.get(`${x.seg.id}:${side}:${x.atA ? 'a' : 'b'}`)!;
     };
@@ -79,7 +80,7 @@ export function baseGraph(B: Block): Graph {
       const p = endOf(A, 'left'), q = endOf(Bm, 'right');
       if (p !== q) addEdge(G, p, q, [G.nodes[p].p, G.nodes[q].p], 'corner');
       // crossing over arm A (from its right to its left side)
-      if (A.seg.street !== 'lev') {
+      if (!pedOnly(A.seg)) {
         const r = endOf(A, 'right'), l = endOf(A, 'left');
         addEdge(G, r, l, [G.nodes[r].p, G.nodes[l].p], 'crossing', signal ? signalWait() : 2);
       }
@@ -208,34 +209,40 @@ export interface WalkResult {
 }
 
 /** The garden in the middle of the block (config: a point inside / next to it). */
-export function gardenPoly(B: Block): Pt[] {
-  const near = (B.cfg as unknown as { garden?: { near: Pt } }).garden?.near ?? [0, 0];
-  let best: Pt[] = [], bd = Infinity;
-  for (const f of B.raw.background.green) {
-    const pts: Pt[] = []; for (let i = 0; i < f.length; i += 2) pts.push([f[i], f[i + 1]]);
-    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
-    const d = inside(pts, near[0], near[1]) ? 0 : Math.hypot(cx - near[0], cy - near[1]);
-    if (d < bd) { bd = d; best = pts; }
+export function gardenPolys(B: Block): Pt[][] {
+  const g = B.cfg.garden;
+  let near: Pt = g.near ?? [0, 0];
+  if (g.nearLonLat) {
+    const [lon0, lat0] = B.raw.origin;
+    near = [(g.nearLonLat[0] - lon0) * Math.cos((lat0 * Math.PI) / 180) * 111320, (g.nearLonLat[1] - lat0) * 110574];
   }
-  return best;
+  const polys = B.raw.background.green.map((f) => { const pts: Pt[] = []; for (let i = 0; i < f.length; i += 2) pts.push([f[i], f[i + 1]]); return pts; });
+  const dist = (pts: Pt[]) => (inside(pts, near[0], near[1]) ? 0 : Math.min(...pts.map((p) => Math.hypot(p[0] - near[0], p[1] - near[1]))));
+  // the garden can be drawn in several pieces: take every green area within 15 m of the given point
+  const out = polys.filter((p) => dist(p) < 15);
+  if (out.length) return out;
+  let best: Pt[] = [], bd = Infinity;
+  for (const p of polys) { const d = dist(p); if (d < bd) { bd = d; best = p; } }
+  return best.length ? [best] : [];
 }
+export function gardenPoly(B: Block): Pt[] { return gardenPolys(B)[0] ?? []; }
 
 function gardenGates(B: Block, G: Graph): Anchor[] {
-  const poly = gardenPoly(B), his = B.cfg.streets.his.name, out: Anchor[] = [];
-  for (const p of poly) {
+  // entrances: the nearest sidewalk point to the garden's edge, wherever a sidewalk runs along it
+  const out: Anchor[] = [];
+  for (const poly of gardenPolys(B)) for (const p of poly) {
     const a = snap(G, p, ['sidewalk', 'lev']);
     if (!a || Math.hypot(a.p[0] - p[0], a.p[1] - p[1]) > 22) continue;
-    const st = G.edges[a.e].street;
-    if (st !== his && st !== B.cfg.lev.name) continue;
     if (out.every((o) => Math.hypot(o.p[0] - a.p[0], o.p[1] - a.p[1]) > 20)) out.push(a);
   }
+  if (!out.length) for (const poly of gardenPolys(B)) for (const p of poly) { const a = snap(G, p, ['sidewalk', 'lev']); if (a && out.every((o) => Math.hypot(o.p[0] - a.p[0], o.p[1] - a.p[1]) > 20)) out.push(a); }
   return out;
 }
 
-/** 4 corners and 2 points along each surrounding street, on the block side. */
+/** The corners and 2 points along each surrounding street, on the block side. */
 function crossPoints(B: Block, G: Graph): { a: Anchor; streets: string[] }[] {
   const out: { a: Anchor; streets: string[] }[] = [];
-  const names = (['diz', 'kg', 'bz', 'tar'] as const).map((k) => B.cfg.streets[k].name);
+  const names = B.streets.filter((k) => B.cfg.streets[k].boundary).map((k) => B.cfg.streets[k].name);
   for (const name of names) {
     const es = G.edges.filter((e) => e.kind === 'sidewalk' && e.street === name && inside(B.boundary, ...mid(e.poly)));
     const tot = es.reduce((a, e) => a + e.poly.len, 0);
@@ -244,7 +251,7 @@ function crossPoints(B: Block, G: Graph): { a: Anchor; streets: string[] }[] {
       for (const e of es) { if (d <= e.poly.len) { out.push({ a: { e: e.id, s: d, p: pointAt(e.poly, d) }, streets: [name] }); break; } d -= e.poly.len; }
     }
   }
-  for (const node of Object.keys(B.cfg.corners)) {
+  for (const node of B.cfg.blockCorners ?? Object.keys(B.cfg.corners)) {
     const c = B.nodes.get(node)!;
     // the corner of the block: sidewalk point inside the block nearest to the junction
     let best: Anchor | null = null, bd = Infinity;
@@ -252,7 +259,7 @@ function crossPoints(B: Block, G: Graph): { a: Anchor; streets: string[] }[] {
       if (e.kind !== 'sidewalk' || !names.includes(e.street ?? '')) continue;
       for (const s of [0, e.poly.len]) { const p = pointAt(e.poly, s); const d = Math.hypot(p[0] - c[0], p[1] - c[1]); if (d < bd && inside(B.boundary, p[0], p[1])) { bd = d; best = { e: e.id, s, p }; } }
     }
-    if (best) out.push({ a: best, streets: B.segs.filter((sg) => (sg.a === node || sg.b === node) && sg.street !== 'arm').map((sg) => B.cfg.streets[sg.street as 'diz']?.name ?? '') });
+    if (best) out.push({ a: best, streets: B.segs.filter((sg) => (sg.a === node || sg.b === node) && !isArm(sg) && !isInner(sg)).map((sg) => segName(B, sg)) });
   }
   return out;
 }

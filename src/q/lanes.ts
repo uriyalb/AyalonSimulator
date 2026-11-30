@@ -1,6 +1,6 @@
 // Question 1: how many people can a street move, and how many does it move at peak, given its lanes.
 import type { Block, StreetId, StreetSet, Strip } from '../model/block';
-import { STREETS, TODAY, cloneSet, stripsFor, sidewalk, fits, whyNot, strips as stripsOfSet } from '../model/block';
+import { cloneSet, stripsFor, sidewalk, fits, whyNot, isStreet, strips as stripsOfSet } from '../model/block';
 import { assign, specFromSettings, type Result, type StreetFlows } from '../model/assign';
 import { makePage, tabs, fmt, delta, loop, openPop, closePop } from '../app/page';
 import { Life } from '../ui/life';
@@ -11,6 +11,7 @@ interface Q { title: string; intro: string; scenarios: { id: string; name: strin
 
 export function mountLanes(host: HTMLElement, B: Block) {
   const q = (B.cfg as unknown as { questions: { lanes: Q } }).questions.lanes;
+  const TODAY = B.today, STREETS = B.streets;
   let set = cloneSet(TODAY), sel: StreetId | null = null, scen = 'today', carScale = 1;
   const page = makePage(host, B, q, (seg) => stripsFor(B, set, seg));
   const life = new Life(B, (seg) => stripsFor(B, set, seg));
@@ -36,7 +37,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
   const changed = () => { scen = 'mine'; recompute(); };
 
   function renderKpi() {
-    const st = sel ?? 'diz', f = res.streets[st], f0 = base.streets[st], name = B.cfg.streets[st].name;
+    const st = sel ?? STREETS[0], f = res.streets[st], f0 = base.streets[st], name = B.cfg.streets[st].name;
     const busT = res.buses.filter((b) => b.ok);
     const avgBus = busT.length ? busT.reduce((s, b) => s + b.time, 0) / busT.length / 60 : 0;
     const baseBus = base.buses.reduce((s, b) => s + b.time, 0) / base.buses.length / 60;
@@ -86,7 +87,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
   const cv = page.map.cv;
   cv.addEventListener('click', (e) => {
     const r = cv.getBoundingClientRect();
-    const seg = page.map.hitSeg(e.clientX - r.left, e.clientY - r.top, (s) => s.street !== 'arm' && s.street !== 'lev');
+    const seg = page.map.hitSeg(e.clientX - r.left, e.clientY - r.top, (s) => isStreet(s));
     if (!seg) { sel = null; closePop(page); renderKpi(); renderTiles(); return; }
     sel = seg.street as StreetId; popAt = [e.clientX - r.left, e.clientY - r.top];
     showPop(sel); renderKpi(); renderTiles();

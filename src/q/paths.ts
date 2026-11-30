@@ -2,8 +2,8 @@
 // and across the block between its surrounding streets.
 import { mkPoly, at, type Pt } from '../engine/geom';
 import type { Block } from '../model/block';
-import { TODAY, stripsFor } from '../model/block';
-import { baseGraph, evaluate, snap, routeWalk, gardenPoly, anchorTime, type Passage, type WalkResult } from '../model/walk';
+import { stripsFor } from '../model/block';
+import { baseGraph, evaluate, snap, routeWalk, gardenPolys, anchorTime, type Passage, type WalkResult } from '../model/walk';
 import { makePage, tabs, fmt, loop, openPop, closePop } from '../app/page';
 import { Life } from '../ui/life';
 import { rand } from '../ui/particles';
@@ -13,6 +13,7 @@ interface Q { title: string; intro: string; scenarios: { id: string; name: strin
 
 export function mountPaths(host: HTMLElement, B: Block) {
   const q = (B.cfg as unknown as { questions: { paths: Q } }).questions.paths;
+  const TODAY = B.today;
   const stripsOf = (seg: Parameters<typeof stripsFor>[2]) => stripsFor(B, TODAY, seg);
   const page = makePage(host, B, q, stripsOf);
   const G0 = baseGraph(B);
@@ -20,7 +21,7 @@ export function mountPaths(host: HTMLElement, B: Block) {
   const life = new Life(B, stripsOf);
   life.setResult(assign(B, TODAY, specFromSettings(TODAY), { carScale: 0.6 }));
   life.carScale = 0.6;
-  const garden = gardenPoly(B);
+  const garden = gardenPolys(B);
   let passages: Passage[] = [], scen = 'today', res: WalkResult = base;
   let drawing: Pt[] | null = null, focus: number | null = null;
   let trips: { pts: Pt[]; t: number; label: string }[] = [];
@@ -88,9 +89,9 @@ export function mountPaths(host: HTMLElement, B: Block) {
 
   page.legend.innerHTML = `<span><i style="background:#2e9e5b"></i>עד דקה לגינה</span><span><i style="background:#e0a100"></i>1-2 דק'</span><span><i style="background:#e8590c"></i>יותר</span><span><s style="background:#e8590c"></s>משעול</span><span><i style="background:#3559c7"></i>הולך רגל</span>`;
   page.method.innerHTML = [
-    'רשת ההליכה: שתי המדרכות של כל רחוב, מעברי החצייה בצמתים, שני חלקי חיסין משני צדי הגינה, ולב אברהם. משעול שמציירים מתחבר למדרכה הקרובה בשני קצותיו.',
+    'רשת ההליכה: שתי המדרכות של כל רחוב, מעברי החצייה בצמתים והרחובות הפנימיים (גם שבילים להולכי רגל בלבד). משעול שמציירים מתחבר למדרכה הקרובה בשני קצותיו.',
     'מהירות הליכה 1.3 מ\' לשנייה. במעבר חצייה מרומזר מוסיפים את ההמתנה הממוצעת לירוק, כ-14 שניות. במעבר בלי רמזור 2 שניות.',
-    'בתים: לכל בניין בבלוק (שכבת המבנים העירונית) יש כניסה במדרכה הקרובה. הגינה: השטח הירוק שבין שני חלקי חיסין, עם כניסות מהמדרכות הסמוכות.',
+    `בתים: לכל בניין בבלוק (שכבת המבנים העירונית) יש כניסה במדרכה הקרובה. הגינה: ${B.cfg.garden.name}, ונכנסים אליה מהמדרכות שלאורכה.`,
     'חציית הבלוק: 12 נקודות קבועות על הרחובות המקיפים (4 פינות ו-2 נקודות לאורך כל רחוב). מחשבים את הממוצע על כל זוג נקודות שנמצאות על רחובות שונים. על המפה מוצגות חציות אקראיות.',
     'הזמנים הם הדרך הקצרה ביותר, ומחושבים מחדש בדיוק בכל שינוי.',
   ].map((x) => `<li>${x}</li>`).join('');
@@ -114,7 +115,7 @@ export function mountPaths(host: HTMLElement, B: Block) {
     trips = trips.filter((t) => t.t < 3.4);
     m.drawBase();
     // garden
-    ctx.strokeStyle = 'rgba(46,158,91,.9)'; ctx.lineWidth = 2.5 * m.dpr; m.path(garden, true); ctx.stroke();
+    ctx.strokeStyle = 'rgba(46,158,91,.9)'; ctx.lineWidth = 2.5 * m.dpr; for (const g of garden) { m.path(g, true); ctx.stroke(); }
     // passages
     ctx.setLineDash([6 * m.dpr, 4 * m.dpr]); ctx.strokeStyle = '#e8590c'; ctx.lineWidth = 4 * m.dpr;
     for (const p of res.wg.passages) { m.path(p.pts); ctx.stroke(); }

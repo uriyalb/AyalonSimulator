@@ -1,13 +1,55 @@
 import { describe, it, expect } from 'vitest';
-import raw from '../blocks/hissin/network.json';
-import cfg from '../blocks/hissin/simple.json';
+import { readFileSync } from 'node:fs';
 import type { RawNetwork } from '../src/engine/types';
-import { buildBlock, TODAY, cloneSet, sidewalk, fits, treeDots, type SimpleCfg } from '../src/model/block';
+import { buildBlock, cloneSet, sidewalk, fits, treeDots, type SimpleCfg, type Block } from '../src/model/block';
 import { assign, specFromSettings } from '../src/model/assign';
-import { parking, TODAY_MODES, defaultPaint } from '../src/model/parking';
+import { parking, todayModes, defaultPaint, points } from '../src/model/parking';
 import { baseGraph, evaluate } from '../src/model/walk';
 
-const B = buildBlock(raw as unknown as RawNetwork, cfg as unknown as SimpleCfg);
+const load = (id: string): Block => buildBlock(JSON.parse(readFileSync(`blocks/${id}/network.json`, 'utf8')) as RawNetwork, JSON.parse(readFileSync(`blocks/${id}/simple.json`, 'utf8')) as SimpleCfg);
+
+for (const id of ['hissin', 'nevim', 'eran']) describe(`block ${id}`, () => {
+  const B = load(id);
+  const base = assign(B, B.today, specFromSettings(B.today));
+  it('today fits the street widths', () => { for (const st of B.streets) expect(fits(B.cfg.streets[st], B.today[st])).toBe(true); });
+  it('the outline follows the surrounding streets', () => { expect(B.boundary.length).toBeGreaterThan(B.cfg.blockCorners.length); });
+  it('conserves flow at every inner junction', () => {
+    for (const [node, ins] of base.net.byNode) {
+      if (B.gates.has(node)) continue;
+      const vin = ins.reduce((s, a) => s + (base.flow.get(a) ?? 0), 0);
+      const vout = (base.net.out.get(node) ?? []).reduce((s, a) => s + (base.flow.get(a) ?? 0), 0);
+      expect(Math.abs(vin - vout)).toBeLessThan(1);
+    }
+  });
+  it('every trip has a route today and every bus line runs', () => {
+    expect(base.unserved).toBeLessThan(base.served * 0.05);
+    expect(base.buses.every((b) => b.ok)).toBe(true);
+  });
+  it('is deterministic', () => { expect(assign(B, B.today, specFromSettings(B.today)).meanDelay).toBe(base.meanDelay); });
+  it('more traffic means more delay', () => { expect(assign(B, B.today, specFromSettings(B.today), { carScale: 1.3 }).meanDelay).toBeGreaterThan(base.meanDelay); });
+  it('sidewalk use never exceeds its capacity', () => { for (const st of B.streets) expect(base.streets[st].walk.act).toBeLessThanOrEqual(base.streets[st].walk.cap + 1e-6); });
+  it('one-way inner streets fit more parking than two-way', () => {
+    const trees = treeDots(B.raw);
+    const one = Object.fromEntries(points(B).map((p) => [p, 'fwd' as const]));
+    const two = Object.fromEntries(points(B).map((p) => [p, 'two' as const]));
+    const s1 = parking(B, one, 0.95, defaultPaint(B, one), trees).spots, s2 = parking(B, two, 0.95, defaultPaint(B, two), trees).spots;
+    expect(s1).toBeGreaterThanOrEqual(s2);
+  });
+  it('walking: garden, crossing points, and passages never hurt', () => {
+    const G = baseGraph(B), w = evaluate(B, G, []);
+    expect(w.gardenAnchors.length).toBeGreaterThan(0);
+    expect(w.crossPts.length).toBe(3 * B.cfg.blockCorners.length);
+    const sc = (B.cfg as unknown as { questions: { paths: { scenarios: { passages: [number, number][][] }[] } } }).questions.paths.scenarios;
+    for (const s of sc) {
+      const r = evaluate(B, G, s.passages.map((pts) => ({ pts })), w);
+      expect(r.toGarden).toBeLessThanOrEqual(w.toGarden + 1e-9);
+      expect(r.cross).toBeLessThanOrEqual(w.cross + 1e-9);
+    }
+  });
+});
+
+const B = load('hissin');
+const TODAY = B.today, TODAY_MODES = todayModes(B);
 
 describe('assignment (question 1)', () => {
   const base = assign(B, TODAY, specFromSettings(TODAY));

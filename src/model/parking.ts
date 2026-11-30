@@ -3,30 +3,28 @@
 // plus a deterministic expected cruising distance: with occupancy p every space passed is free with
 // probability (1-p). Spaces sit where they were painted on the kerb, so their position matters.
 import type { Block, Seg, Strip } from './block';
-import { TODAY, stripOffsets } from './block';
+import { stripOffsets, isInner, type Mode } from './block';
 import { buildNet, specFromSettings, assign, type Arc, type LaneSpec, type Net } from './assign';
 import type { Pt } from '../engine/geom';
 import { mkPoly, offset, distToPoly } from '../engine/geom';
 
-export type Mode = 'fwd' | 'back' | 'two' | 'none';
-export const POINTS = ['his0', 'hisN', 'hisS', 'his4', 'lev'] as const;
-export type PointId = (typeof POINTS)[number];
-export const TODAY_MODES: Record<PointId, Mode> = { his0: 'fwd', hisN: 'two', hisS: 'two', his4: 'fwd', lev: 'none' };
-export const POINT_NAMES: Record<PointId, string> = { his0: 'חיסין מתרס"ט', hisN: 'חיסין, צפון הגינה', hisS: 'חיסין, דרום הגינה', his4: 'חיסין לדיזנגוף', lev: 'לב אברהם' };
+export type { Mode };
+export type PointId = string;
+/** Question-2 decision points of this block (from its config). */
+export function points(B: Block): PointId[] { return B.cfg.points.map((p) => p.id); }
+export function pointName(B: Block, id: PointId): string { return B.cfg.points.find((p) => p.id === id)?.name ?? id; }
+export function todayModes(B: Block): Record<PointId, Mode> { return Object.fromEntries(B.cfg.points.map((p) => [p.id, p.today])); }
 
 const LANE1 = 3.2, LANE2 = 2.9, PARK = 2.1, SPOT = 5.5, END = 6;
-const MIN_WALK: Record<string, number> = { his: 2.2, lev: 1.8 };
 
-export function segsOf(B: Block, id: PointId): Seg[] {
-  const h = B.bySt.his;
-  return id === 'lev' ? [B.lev] : id === 'his0' ? [h[0]] : id === 'hisN' ? [h[1]] : id === 'hisS' ? [h[2], h[3]] : [h[4]];
-}
-export function pointOfSeg(B: Block, seg: Seg): PointId | undefined { return POINTS.find((p) => segsOf(B, p).includes(seg)); }
-export function rowOf(B: Block, seg: Seg): number { return seg.street === 'lev' ? B.cfg.lev.row : B.cfg.streets.his.row; }
+export function segsOf(B: Block, id: PointId): Seg[] { return (B.cfg.points.find((p) => p.id === id)?.segs ?? []).map((x) => B.byId.get(x)!).filter(Boolean); }
+export function pointOfSeg(B: Block, seg: Seg): PointId | undefined { return B.cfg.points.find((p) => p.segs.includes(seg.id))?.id; }
+export function rowOf(B: Block, seg: Seg): number { return isInner(seg) ? seg.inner!.row : B.cfg.streets[seg.street].row; }
+function minWalkOf(B: Block, seg: Seg): number { return isInner(seg) ? seg.inner!.minWalk ?? 1.8 : B.cfg.streets[seg.street].minWalk ?? 2.2; }
 
 /** Parking sides that fit next to the lanes of a mode (null = the mode does not fit). */
 export function parkingSides(B: Block, seg: Seg, mode: Mode): number | null {
-  const carriage = rowOf(B, seg) - 2 * MIN_WALK[seg.street === 'lev' ? 'lev' : 'his'];
+  const carriage = rowOf(B, seg) - 2 * minWalkOf(B, seg);
   const lanes = mode === 'two' ? 2 * LANE2 : mode === 'none' ? 0 : LANE1;
   if (lanes > carriage + 1e-6) return null;
   if (mode === 'none') return 0;
@@ -40,7 +38,7 @@ export type Paint = Record<string, Record<Side, [number, number][]>>;
 
 export function defaultPaint(B: Block, modes: Record<PointId, Mode>): Paint {
   const p: Paint = {};
-  for (const id of POINTS) for (const seg of segsOf(B, id)) {
+  for (const id of points(B)) for (const seg of segsOf(B, id)) {
     const n = parkingSides(B, seg, modes[id]) ?? 0;
     const full: [number, number][] = [[END, seg.len - END]];
     p[seg.id] = { L: n >= 2 ? full : [], R: n >= 1 ? full : [] };
@@ -50,7 +48,7 @@ export function defaultPaint(B: Block, modes: Record<PointId, Mode>): Paint {
 /** Keep painting consistent with what the width allows (drop the side with less parking first). */
 export function fitPaint(B: Block, modes: Record<PointId, Mode>, paint: Paint): Paint {
   const out: Paint = JSON.parse(JSON.stringify(paint));
-  for (const id of POINTS) for (const seg of segsOf(B, id)) {
+  for (const id of points(B)) for (const seg of segsOf(B, id)) {
     const n = parkingSides(B, seg, modes[id]) ?? 0;
     const x = out[seg.id] ?? (out[seg.id] = { L: [], R: [] });
     const len = (s: Side) => x[s].reduce((a, [p, q]) => a + q - p, 0);
@@ -105,11 +103,11 @@ export function spacesOf(B: Block, seg: Seg, side: Side, paint: Paint, mode: Mod
 
 export function specFor(B: Block, modes: Record<PointId, Mode>) {
   const over: Record<string, LaneSpec | null> = {};
-  for (const id of POINTS) for (const seg of segsOf(B, id)) {
+  for (const id of points(B)) for (const seg of segsOf(B, id)) {
     const m = modes[id];
     over[seg.id] = m === 'none' ? null : { fwd: m === 'back' ? 0 : 1, back: m === 'fwd' ? 0 : 1, busFwd: false, busBack: false, parking: parkingSides(B, seg, m) ?? 0 };
   }
-  return specFromSettings(TODAY, over);
+  return specFromSettings(B.today, over);
 }
 
 // -------- routing on arcs (no U-turns), distances in metres --------
@@ -144,13 +142,13 @@ export function parking(B: Block, modes: Record<PointId, Mode>, occupancy: numbe
   const net = buildNet(B, specFor(B, modes));
   const entries = B.cfg.arms.filter((a) => a.dir !== 'out').map((a) => a.to);
   const spaces = new Map<Seg, { side: Side; s: number }[]>();
-  for (const id of POINTS) for (const seg of segsOf(B, id)) {
+  for (const id of points(B)) for (const seg of segsOf(B, id)) {
     const list: { side: Side; s: number }[] = [];
     for (const side of ['L', 'R'] as Side[]) for (const s of spacesOf(B, seg, side, paint, modes[id], trees)) list.push({ side, s });
     spaces.set(seg, list);
   }
   const nSp = (seg: Seg) => spaces.get(seg)?.length ?? 0;
-  const perPoint = POINTS.map((id) => {
+  const perPoint = points(B).map((id) => {
     const segs = segsOf(B, id);
     const arcs = net.arcs.filter((a) => segs.includes(a.seg) && a.lanes > 0);
     let reach = 0;
@@ -196,9 +194,9 @@ export function parking(B: Block, modes: Record<PointId, Mode>, occupancy: numbe
       cruise += e * ww; giveUp += pNone * ww; w += ww;
     }
   }
-  const r = assign(B, TODAY, specFor(B, modes));
+  const r = assign(B, B.today, specFor(B, modes));
   let through = 0;
-  for (const seg of B.bySt.his) through = Math.max(through, r.net.arcs.filter((a) => a.seg === seg).reduce((s, a) => s + (r.flow.get(a) ?? 0), 0));
+  for (const seg of B.cfg.points.flatMap((p) => segsOf(B, p.id))) through = Math.max(through, r.net.arcs.filter((a) => a.seg === seg).reduce((s, a) => s + (r.flow.get(a) ?? 0), 0));
   return {
     spots: total, perPoint, singleEntry: perPoint.filter((x) => x.spots > 0 && x.reach === 1).length,
     cruise: w ? cruise / w : 0, cruiseTime: w ? cruise / w / (15 / 3.6) : 0, giveUp: w ? giveUp / w : 0, through, tours, spaces, net,

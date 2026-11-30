@@ -1,10 +1,10 @@
 // Question 2: directions on Hissin and Lev Avraham, and where the parking goes along the kerb.
 import { mkPoly, offset, reverse, at, distToPoly, type Pt, type Poly } from '../engine/geom';
 import type { Block, Seg } from '../model/block';
-import { TODAY, stripsFor, treeDots } from '../model/block';
+import { stripsFor, treeDots } from '../model/block';
 import { assign } from '../model/assign';
 import {
-  parking, POINTS, POINT_NAMES, TODAY_MODES, parkingSides, segsOf, pointOfSeg, defaultPaint, fitPaint, modeStrips, kerbOffset, specFor,
+  parking, points, pointName, todayModes, parkingSides, segsOf, pointOfSeg, defaultPaint, fitPaint, modeStrips, kerbOffset, specFor,
   type Mode, type PointId, type ParkingResult, type Paint, type Side,
 } from '../model/parking';
 import { makePage, tabs, fmt, delta, loop } from '../app/page';
@@ -12,13 +12,14 @@ import { Life } from '../ui/life';
 import { rand } from '../ui/particles';
 import { C } from '../ui/basemap';
 
-interface Q { title: string; intro: string; scenarios: { id: string; name: string; desc: string; modes: Partial<Record<PointId, Mode>> }[] }
+interface Q { title: string; intro: string; scenarios: { id: string; name: string; desc: string; modes: Record<PointId, Mode> }[] }
 const ARROW: Record<Mode, string> = { fwd: '→', back: '←', two: '⇄', none: '✕' };
 const END = 6, SPOT = 5.5;
 
 export function mountParking(host: HTMLElement, B: Block) {
   const q = (B.cfg as unknown as { questions: { parking: Q } }).questions.parking;
   const trees = treeDots(B.raw);
+  const TODAY = B.today, TODAY_MODES = todayModes(B), POINTS = points(B);
   let modes: Record<PointId, Mode> = { ...TODAY_MODES }, paint: Paint = defaultPaint(B, modes), scen = 'today', occ = 0.95;
   let tool: 'dir' | 'paint' = 'dir';
   const stripsOf = (seg: Seg) => { const p = pointOfSeg(B, seg); return p ? modeStrips(B, seg, modes[p], paint) : stripsFor(B, TODAY, seg); };
@@ -43,10 +44,10 @@ export function mountParking(host: HTMLElement, B: Block) {
 
   function renderKpi() {
     page.kpi.innerHTML = `
-      <div class="good"><b>${fmt(res.spots)}</b>חניות בחיסין ובלב אברהם<small>${delta(res.spots, base.spots, true)}</small></div>
+      <div class="good"><b>${fmt(res.spots)}</b>חניות ברחובות הפנימיים<small>${delta(res.spots, base.spots, true)}</small></div>
       <div><b>${fmt(res.cruise)} מ'</b>נסיעה ממוצעת עד שמוצאים חניה<small>כ-${fmt(res.cruiseTime / 60, 1)} דקות. ${delta(res.cruise, base.cruise, false, ' מ\'')}</small></div>
-      <div class="${res.through > base.through * 1.2 + 10 ? 'bad' : ''}"><b>${fmt(res.through)}</b>מכוניות בשעה שמקצרות דרך חיסין<small>${delta(res.through, base.through, false)}</small></div>
-      <div class="${res.singleEntry ? 'bad' : ''}"><b>${res.singleEntry}</b>קטעים שנכנסים אליהם רק מכניסה אחת<small>מתוך 7 כניסות לאזור</small></div>`;
+      <div class="${res.through > base.through * 1.2 + 10 ? 'bad' : ''}"><b>${fmt(res.through)}</b>מכוניות בשעה שמקצרות דרך הרחובות הפנימיים<small>${delta(res.through, base.through, false)}</small></div>
+      <div class="${res.singleEntry ? 'bad' : ''}"><b>${res.singleEntry}</b>קטעים שנכנסים אליהם רק מכניסה אחת<small>מתוך ${B.cfg.arms.filter((a) => a.dir !== 'out').length} כניסות לאזור</small></div>`;
   }
   function renderTools() {
     page.tools.innerHTML = `<span class="segc"><button data-t="dir" class="${tool === 'dir' ? 'on' : ''}">כיוון</button><button data-t="paint" class="${tool === 'paint' ? 'on' : ''}">חניה</button></span>
@@ -59,7 +60,7 @@ export function mountParking(host: HTMLElement, B: Block) {
     o.onchange = () => { occ = +o.value; recompute(); };
   }
   function renderChips() {
-    page.below.innerHTML = `<div class="chips">${res.perPoint.map((x, i) => `<span class="chip"><span class="badge">${i + 1}</span>${POINT_NAMES[x.id]} · ${ARROW[modes[x.id]]} · ${x.spots} חניות${x.spots ? ` · ${x.reach === 7 ? 'מכל הכניסות' : `מ-${x.reach} כניסות`}` : ''}</span>`).join('')}</div>`;
+    page.below.innerHTML = `<div class="chips">${res.perPoint.map((x, i) => `<span class="chip"><span class="badge">${i + 1}</span>${pointName(B, x.id)} · ${ARROW[modes[x.id]]} · ${x.spots} חניות${x.spots ? ` · ${x.reach === B.cfg.arms.filter((a) => a.dir !== 'out').length ? 'מכל הכניסות' : `מ-${x.reach} כניסות`}` : ''}</span>`).join('')}</div>`;
   }
 
   // ---------- map interaction ----------
@@ -156,9 +157,9 @@ export function mountParking(host: HTMLElement, B: Block) {
   page.legend.innerHTML = `<span><i style="background:#e8590c"></i>מחפש חניה</span><span><i style="background:#2b2f36"></i>עובר בדרך</span><span><s style="background:#2e9e5b"></s>פנויה</span><span><s style="background:#9aa0a8"></s>תפוסה</span><span><s style="background:${C.planting}"></s>עצים</span>`;
   page.method.innerHTML = [
     'כמה חניות: לפי הרוחב. רחוב חד-סטרי משאיר מקום לחניה בשני הצדדים, דו-סטרי בצד אחד. 5.5 מ\' לכל חניה, בלי 6 מ\' ליד כל צומת ובלי בורות עצים קיימים.',
-    'נגישות: לכל קטע בודקים מכל אחת מ-7 הכניסות לאזור אם יש דרך חוקית להגיע אליו (בלי פרסה), כמו בניתוח של יונתן בק.',
+    'נגישות: לכל קטע בודקים מכל אחת מהכניסות לאזור אם יש דרך חוקית להגיע אליו (בלי פרסה), כמו בניתוח של יונתן בק.',
     'חיפוש: נהג נוסע לקטע שלו, ואם אין מקום ממשיך לקטע הקרוב שעוד לא בדק. כל חניה שהוא עובר פנויה בהסתברות (1 − תפוסה). החניות נספרות במקום שבו ציירתם אותן, ולכן חניה בתחילת הרחוב מקצרת את החיפוש יותר מחניה בסופו. החישוב מדויק, בלי מספרים אקראיים.',
-    'תנועה עוברת: מודל התנועה של השאלה הראשונה. נהגים שמקצרים דרך חיסין עושים את זה, וזה מה שהרחוב סופג.',
+    'תנועה עוברת: מודל התנועה של השאלה הראשונה. נהגים שיכולים לקצר דרך הרחובות הפנימיים עושים את זה, וזה מה שהרחוב סופג.',
     'הכיוונים של היום לקוחים מהשכבה העירונית, וכדאי לאמת אותם בשטח.',
   ].map((x) => `<li>${x}</li>`).join('');
 

@@ -2,7 +2,7 @@
 // streets and pedestrians on random walking trips. Purely illustrative.
 import { mkPoly, offset, reverse, type Pt } from '../engine/geom';
 import type { Block, Seg, Strip } from '../model/block';
-import { stripOffsets, STREETS } from '../model/block';
+import { stripOffsets } from '../model/block';
 import type { Result, Arc } from '../model/assign';
 import { baseGraph, allPairs, doors, routeWalk, reanchor, type Anchor, type Graph } from '../model/walk';
 import { Traffic, Walkers, Riders, rand, poissonDue, type Leg } from './particles';
@@ -72,7 +72,7 @@ export class Life {
         this.traffic.add(legs, 'bus', 7, stopAt >= 0 ? stopAt : undefined);
       }
       // cyclists along each street, both directions
-      for (const st of STREETS) {
+      for (const st of this.B.streets) {
         const f = res.streets[st];
         for (const back of [false, true]) if (poissonDue(f.bikes / 2 / 3600, dt)) this.riders.add(this.bikeLine(st, back));
       }
@@ -88,9 +88,11 @@ export class Life {
     this.traffic.step(dt); this.walkers.step(dt); this.riders.step(dt);
   }
 
-  private bikeLine(st: (typeof STREETS)[number], back: boolean) {
+  private bikeLine(st: string, back: boolean) {
     const pts: Pt[] = [];
-    const segs = this.B.bySt[st].filter((s) => st !== 'his' || s.id !== 'his2' && s.id !== 'his3');
+    // a continuous run of the street's segments (a street can branch, e.g. around a garden)
+    const segs: Seg[] = [];
+    for (const s of this.B.bySt[st]) if (!segs.length || segs[segs.length - 1].b === s.a) segs.push(s);
     for (const seg of segs) {
       const ss = this.stripsOf(seg), offs = stripOffsets(ss);
       let i = ss.findIndex((s) => s.kind === 'bike');

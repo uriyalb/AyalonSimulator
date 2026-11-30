@@ -1,22 +1,31 @@
-// The simplified block: 5 decision streets (4 around the block + Hissin), fixed arms to the outside,
-// 6 junctions. Geometry comes from the GIS network.json; everything else from blocks/<id>/simple.json.
+// A simplified block: up to 5 decision streets, inner streets with fixed directions (decided in question 2),
+// fixed arms to the outside. Geometry comes from the GIS network.json; everything else from
+// blocks/<id>/simple.json, so every block runs on the same code.
 import { mkPoly, offset, type Poly, type Pt } from '../engine/geom';
 import type { RawNetwork, RawLink } from '../engine/types';
 
-export type StreetId = 'kg' | 'diz' | 'tar' | 'bz' | 'his';
-export const STREETS: StreetId[] = ['diz', 'kg', 'bz', 'tar', 'his'];
+export type StreetId = string;
+export type Mode = 'fwd' | 'back' | 'two' | 'none';
 
 export interface StreetCfg {
   name: string; rank: number; speed: number; row: number; median: number; bikeInMedian?: boolean;
   fwd: string; back: string; segments: [string, string, string[]][];
+  today: StreetSet; boundary?: boolean; minWalk?: number; verify?: string;
   /** existing tree lines (computed from the city's canopy layer): their planting strip is locked */
   trees?: { left: boolean; right: boolean; cover: { left: number; right: number } };
 }
 export interface ArmCfg { id: string; name: string; from: string; to: string; links: string[]; dir: 'two' | 'in' | 'out'; row: number }
+/** Inner street (not a question-1 decision): fixed direction, decided per piece in question 2. */
+export interface InnerCfg { id: string; name: string; row: number; minWalk?: number; rank?: number; dir: Mode; segments: [string, string, string[]][] }
+/** Question-2 decision point: one or more segments (by id) that share a direction. */
+export interface PointCfg { id: string; name: string; segs: string[]; today: Mode }
 export interface SimpleCfg {
-  id: string; title: string; intro: string;
+  id: string; name: string; title: string; intro: string; card?: string;
   streets: Record<StreetId, StreetCfg>;
-  lev: { name: string; row: number; segment: [string, string, string[]] };
+  inner: InnerCfg[];
+  points: PointCfg[];
+  blockCorners: string[];
+  garden: { name: string; near?: Pt; nearLonLat?: [number, number] };
   arms: ArmCfg[];
   corners: Record<string, { phases: string[][] }>;
   gateCars: Record<string, number>;
@@ -72,12 +81,19 @@ export function whyNot(c: StreetCfg, s: StreetSet): string {
 
 // ---------------- geometry ----------------
 export interface Seg {
-  id: string; street: StreetId | 'lev' | 'arm'; arm?: ArmCfg; a: string; b: string; poly: Poly; len: number;
+  /** street id for decision streets, 'inner' or 'arm' otherwise */
+  id: string; street: StreetId; arm?: ArmCfg; inner?: InnerCfg; a: string; b: string; poly: Poly; len: number;
 }
 export interface Block {
   cfg: SimpleCfg; raw: RawNetwork; segs: Seg[]; nodes: Map<string, Pt>; gates: Set<string>;
-  boundary: Pt[]; bySt: Record<StreetId, Seg[]>; lev: Seg; arms: Seg[];
+  boundary: Pt[]; bySt: Record<StreetId, Seg[]>; inners: Seg[]; arms: Seg[]; byId: Map<string, Seg>;
+  streets: StreetId[]; today: Record<StreetId, StreetSet>;
 }
+export const isInner = (s: Seg) => s.street === 'inner';
+export const isArm = (s: Seg) => s.street === 'arm';
+export const isStreet = (s: Seg) => !isInner(s) && !isArm(s);
+export function segName(B: Block, s: Seg): string { return isArm(s) ? s.arm!.name : isInner(s) ? s.inner!.name : B.cfg.streets[s.street].name; }
+export function segRank(B: Block, s: Seg): number { return isArm(s) ? 3 : isInner(s) ? s.inner!.rank ?? 1 : B.cfg.streets[s.street].rank; }
 
 function chain(raw: RawNetwork, from: string, to: string, ids: string[]): Pt[] {
   const links = ids.map((id) => raw.links.find((l) => l.id === id)).filter(Boolean) as RawLink[];
@@ -108,10 +124,12 @@ export function buildBlock(raw: RawNetwork, cfg0: SimpleCfg): Block {
       return s;
     });
   }
-  const [la, lb, lids] = cfg.lev.segment;
-  const lp = mkPoly(chain(raw, la, lb, lids));
-  const lev: Seg = { id: 'lev', street: 'lev', a: la, b: lb, poly: lp, len: lp.len };
-  segs.push(lev);
+  const inners: Seg[] = [];
+  for (const inn of cfg.inner ?? []) inn.segments.forEach(([a, b, ids], i) => {
+    const poly = mkPoly(chain(raw, a, b, ids));
+    const sg: Seg = { id: `${inn.id}${i}`, street: 'inner', inner: inn, a, b, poly, len: poly.len };
+    segs.push(sg); inners.push(sg);
+  });
   const arms = cfg.arms.map((arm) => { const p = mkPoly(chain(raw, arm.from, arm.to, arm.links)); const s: Seg = { id: arm.id, street: 'arm', arm, a: arm.from, b: arm.to, poly: p, len: p.len }; segs.push(s); return s; });
   const nodes = new Map<string, Pt>();
   for (const n of raw.nodes) nodes.set(n.id, n.p);
@@ -136,7 +154,24 @@ export function buildBlock(raw: RawNetwork, cfg0: SimpleCfg): Block {
     c.trees = { left: cover.left >= 0.4, right: cover.right >= 0.4, cover };
   }
   const gates = new Set(cfg.arms.map((a) => a.to));
-  return { cfg, raw, segs, nodes, gates, boundary: raw.boundary, bySt, lev, arms };
+  const byId = new Map(segs.map((x) => [x.id, x]));
+  const streets = Object.keys(cfg.streets);
+  const today = Object.fromEntries(streets.map((k) => [k, { ...cfg.streets[k].today }]));
+  // the block outline follows the surrounding streets (they can bend), corner to corner
+  const ring = segs.filter((x) => isStreet(x) && cfg.streets[x.street].boundary);
+  const outline: Pt[] = [];
+  let cur = cfg.blockCorners?.[0];
+  const used = new Set<Seg>();
+  while (cur && ring.length && used.size < ring.length) {
+    const nx = ring.find((x) => !used.has(x) && (x.a === cur || x.b === cur));
+    if (!nx) break;
+    used.add(nx);
+    const pts = nx.a === cur ? nx.poly.pts : [...nx.poly.pts].reverse();
+    outline.push(...(outline.length ? pts.slice(1) : pts));
+    cur = nx.a === cur ? nx.b : nx.a;
+  }
+  const boundary = outline.length > 3 && used.size === ring.length ? outline : raw.boundary;
+  return { cfg, raw, segs, nodes, gates, boundary, bySt, inners, arms, byId, streets, today };
 }
 
 /** Polyline of a strip's centre, given its lateral offset from the street axis (left +). */
@@ -148,24 +183,23 @@ export function stripOffsets(ss: Strip[]): number[] {
   return ss.map((s) => { const o = tot / 2 - acc - s.width / 2; acc += s.width; return o; });
 }
 
-/** Today's settings, from the city GIS layers (see config verify notes). */
-export const TODAY: Record<StreetId, StreetSet> = {
-  kg: { fwd: 1, back: 0, busFwd: false, busBack: true, bike: false, parking: 1 },
-  diz: { fwd: 1, back: 1, busFwd: false, busBack: false, bike: true, parking: 1 },
-  tar: { fwd: 1, back: 1, busFwd: false, busBack: false, bike: false, parking: 2 },
-  bz: { fwd: 1, back: 1, busFwd: true, busBack: true, bike: true, parking: 0 },
-  his: { fwd: 1, back: 0, busFwd: false, busBack: false, bike: false, parking: 2 },
-};
 export const cloneSet = (s: Record<StreetId, StreetSet>) => JSON.parse(JSON.stringify(s)) as Record<StreetId, StreetSet>;
 
-/** Strips for any segment: decision streets from settings, arms and Lev Avraham fixed. */
-export function stripsFor(B: Block, set: Record<StreetId, StreetSet>, seg: Seg, levOpen = false): Strip[] {
-  if (seg.street === 'lev') {
-    const r = B.cfg.lev.row;
-    return levOpen ? [{ kind: 'sidewalk', width: (r - 5.3) / 2 }, { kind: 'lane', width: 3.2, dir: 'fwd' }, { kind: 'parking', width: 2.1 }, { kind: 'sidewalk', width: (r - 5.3) / 2 }]
-      : [{ kind: 'sidewalk', width: r }];
-  }
-  if (seg.street === 'arm') {
+/** Cross-section of an inner street piece for a direction mode (parking on as many sides as fit). */
+export function innerStrips(row: number, minWalk: number, mode: Mode, sides?: number): Strip[] {
+  if (mode === 'none') return [{ kind: 'sidewalk', width: row }];
+  const lanes: Strip[] = mode === 'two' ? [{ kind: 'lane', width: 2.9, dir: 'back' }, { kind: 'lane', width: 2.9, dir: 'fwd' }] : [{ kind: 'lane', width: 3.2, dir: mode }];
+  const lw = lanes.reduce((a, x) => a + x.width, 0);
+  const n = sides ?? Math.max(0, Math.min(2, Math.floor((row - 2 * minWalk - lw) / W.park + 1e-6)));
+  const sw = (row - lw - n * W.park) / 2;
+  const P: Strip = { kind: 'parking', width: W.park };
+  return [{ kind: 'sidewalk', width: sw }, ...(n >= 2 ? [P] : []), ...lanes, ...(n >= 1 ? [P] : []), { kind: 'sidewalk', width: sw }];
+}
+
+/** Strips for any segment: decision streets from settings, inner streets and arms fixed. */
+export function stripsFor(B: Block, set: Record<StreetId, StreetSet>, seg: Seg, innerMode?: Mode): Strip[] {
+  if (isInner(seg)) { const c = seg.inner!; return innerStrips(c.row, c.minWalk ?? 1.8, innerMode ?? c.dir); }
+  if (isArm(seg)) {
     const a = seg.arm!, r = a.row, lanes: Strip[] = [];
     if (a.dir !== 'out') lanes.push({ kind: 'lane', width: 3.2, dir: 'back' });
     if (a.dir !== 'in') lanes.push({ kind: 'lane', width: 3.2, dir: 'fwd' });

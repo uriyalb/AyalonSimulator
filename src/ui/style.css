@@ -159,3 +159,9 @@ details summary{cursor:pointer;font-size:14px;color:var(--accent)}
 .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:3px 10px 3px 4px;font-size:13px;background:var(--soft)}
 details.method{margin:18px 0}details.method summary{font-size:15px;font-weight:500;color:var(--ink)}
 @media(max-width:640px){.tiles5{grid-template-columns:repeat(2,minmax(0,1fr))}.mini input{width:80px}}
+
+/* ---- block picker ---- */
+.card.block{padding:0;overflow:hidden}
+.card.block h2,.card.block p,.card.block .go{padding:0 16px}
+.card.block .go{padding-bottom:14px}
+canvas.thumb{display:block;width:100%;height:170px;background:#f1ede3}

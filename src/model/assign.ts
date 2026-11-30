@@ -3,7 +3,7 @@
 // averages (MSA), BPR link times, HCM/Webster signalised delay at the 4 corners, HCM two-way-stop delay
 // where Hissin / Lev Avraham meet the main streets, and a single demand elasticity.
 import type { Block, Seg, StreetId, StreetSet } from './block';
-import { STREETS, sidewalk } from './block';
+import { sidewalk, isInner, isArm, segRank, segName, innerStrips } from './block';
 import { losSignal, losUnsignal, losFlow, type LOS } from '../analytic/hcm';
 
 export interface LaneSpec { fwd: number; back: number; busFwd: boolean; busBack: boolean; parking: number }
@@ -17,7 +17,12 @@ export type SpecFn = (seg: Seg) => LaneSpec | null;
 export function specFromSettings(set: Record<StreetId, StreetSet>, over: Record<string, LaneSpec | null> = {}): SpecFn {
   return (seg) => {
     if (seg.id in over) return over[seg.id];
-    if (seg.street === 'lev') return null;
+    if (isInner(seg)) {
+      const d = seg.inner!.dir;
+      if (d === 'none') return null;
+      const n = innerStrips(seg.inner!.row, seg.inner!.minWalk ?? 1.8, d).filter((x) => x.kind === 'parking').length;
+      return { fwd: d === 'back' ? 0 : 1, back: d === 'fwd' ? 0 : 1, busFwd: false, busBack: false, parking: n };
+    }
     if (seg.street === 'arm') {
       const d = seg.arm!.dir;
       return { fwd: d === 'in' ? 0 : 1, back: d === 'out' ? 0 : 1, busFwd: true, busBack: true, parking: 0 };
@@ -32,9 +37,9 @@ export function buildNet(B: Block, spec: SpecFn): Net {
   for (const seg of B.segs) {
     const sp = spec(seg);
     if (!sp) continue;
-    const speed = seg.street === 'arm' || seg.street === 'lev' ? 30 : B.cfg.streets[seg.street as StreetId].speed;
+    const speed = isArm(seg) || isInner(seg) ? 30 : B.cfg.streets[seg.street].speed;
     const t0 = seg.len / (speed / 3.6);
-    const group = seg.street === 'arm' ? seg.arm!.id : seg.street;
+    const group = isArm(seg) ? seg.arm!.id : isInner(seg) ? seg.inner!.id : seg.street;
     if (sp.fwd > 0 || sp.busFwd) arcs.push({ id: `${seg.id}+`, seg, dir: 'fwd', from: seg.a, to: seg.b, lanes: sp.fwd, bus: sp.busFwd, parking: sp.parking > 0, t0, group });
     if (sp.back > 0 || sp.busBack) arcs.push({ id: `${seg.id}-`, seg, dir: 'back', from: seg.b, to: seg.a, lanes: sp.back, bus: sp.busBack, parking: sp.parking > 0, t0, group });
   }
@@ -50,22 +55,35 @@ export function buildNet(B: Block, spec: SpecFn): Net {
 
 // ---------------- demand ----------------
 export interface OD { o: string; d: string; v: number }
+const reachCache = new WeakMap<Block, Set<string>>();
+/** Origin->destination pairs that have a legal route in today's network (the rest of the demand uses other streets). */
+function reachableToday(B: Block): Set<string> {
+  let r = reachCache.get(B);
+  if (!r) {
+    r = new Set();
+    const net = buildNet(B, specFromSettings(B.today));
+    const cost = new Map(net.arcs.map((a) => [a, a.t0]));
+    for (const a of B.cfg.arms) { const p = shortest(net, B, a.to, cost); for (const d of p.cost.keys()) r.add(a.to + '>' + d); }
+    reachCache.set(B, r);
+  }
+  return r;
+}
 export function odMatrix(B: Block): OD[] {
-  const cfg = B.cfg;
+  const cfg = B.cfg, ok = reachableToday(B);
   const armAt = new Map(cfg.arms.map((a) => [a.to, a]));
   const origins = cfg.arms.filter((a) => a.dir !== 'out' && (cfg.gateCars[a.to] ?? 0) > 0);
   const dests = cfg.arms.filter((a) => a.dir !== 'in');
   const od: OD[] = [];
   for (const o of origins) {
     const po = B.nodes.get(o.to)!;
-    const w = dests.filter((d) => d.to !== o.to).map((d) => {
+    const w = dests.filter((d) => d.to !== o.to && ok.has(o.to + '>' + d.to)).map((d) => {
       const pd = B.nodes.get(d.to)!;
       const dist = Math.hypot(pd[0] - po[0], pd[1] - po[1]);
       const same = armAt.get(d.to)!.name === o.name ? 4 : 1;
       return { d: d.to, w: same * Math.exp(-dist / 400) };
     });
     const tot = w.reduce((s, x) => s + x.w, 0);
-    for (const x of w) od.push({ o: o.to, d: x.d, v: (cfg.gateCars[o.to] * x.w) / tot });
+    if (tot > 0) for (const x of w) od.push({ o: o.to, d: x.d, v: (cfg.gateCars[o.to] * x.w) / tot });
   }
   return od;
 }
@@ -109,7 +127,7 @@ export function junctionDelays(B: Block, net: Net, flow: Map<Arc, number>, busUs
       }
     } else {
       // two-way stop: the lower-rank street yields to the higher-rank one
-      const rank = (a: Arc) => (a.seg.street === 'arm' ? 3 : a.seg.street === 'lev' ? 1 : B.cfg.streets[a.seg.street as StreetId].rank);
+      const rank = (a: Arc) => segRank(B, a.seg);
       const maxR = Math.max(0, ...ins.map(rank));
       const vc = ins.filter((a) => rank(a) === maxR).reduce((s, a) => s + (flow.get(a) ?? 0), 0);
       for (const a of ins) {
@@ -262,7 +280,7 @@ export function assign(B: Block, set: Record<StreetId, StreetSet>, spec: SpecFn,
     let t = 0;
     for (const a of arcs) {
       const sp = a.bus ? 6 : Math.min(6, (speed.get(a) ?? 6) * 0.85);
-      t += a.seg.len / sp + (a.seg.street === 'arm' ? 0 : 20 * Math.max(0.5, a.seg.len / 300));
+      t += a.seg.len / sp + (isArm(a.seg) ? 0 : 20 * Math.max(0.5, a.seg.len / 300));
       const ap = appr.get(a);
       if (ap) t += a.bus ? (ap.signal ? 0.5 * A.cycle * (1 - ap.g / A.cycle) ** 2 : 0) : ap.d;
     }
@@ -272,7 +290,7 @@ export function assign(B: Block, set: Record<StreetId, StreetSet>, spec: SpecFn,
   });
   // per street: capacity vs actual, per direction, at the street's busiest point
   const streets = {} as Result['streets'];
-  for (const st of STREETS) {
+  for (const st of B.streets) {
     const segs = B.bySt[st];
     const s = set[st], c = B.cfg.streets[st];
     const arcsOf = (d: 'fwd' | 'back') => net.arcs.filter((a) => segs.includes(a.seg) && a.dir === d);
@@ -313,11 +331,11 @@ export function assign(B: Block, set: Record<StreetId, StreetSet>, spec: SpecFn,
     const ins = (net.byNode.get(node) ?? []).filter((a) => a.lanes > 0);
     const vs = ins.reduce((s, a) => s + (flow.get(a) ?? 0), 0);
     const d = vs ? ins.reduce((s, a) => s + (flow.get(a) ?? 0) * (appr.get(a)?.d ?? 0), 0) / vs : 0;
-    const name = [...new Set(ins.map((a) => (a.seg.street === 'arm' ? a.seg.arm!.name : B.cfg.streets[a.seg.street as StreetId]?.name)))].slice(0, 2).join(' / ');
+    const name = [...new Set(ins.map((a) => segName(B, a.seg)))].slice(0, 2).join(' / ');
     return { node, name, delay: d, los: losSignal(d), maxX: Math.max(0, ...ins.map((a) => appr.get(a)?.x ?? 0)) };
   });
   const totalCars = served;
   const meanDelay = totalCars ? (vh * 3600) / totalCars : 0;
-  const totalPeople = STREETS.reduce((s, st) => s + streets[st].people, 0);
+  const totalPeople = B.streets.reduce((s, st) => s + streets[st].people, 0);
   return { flow, appr, speed, net, served, unserved, vehHoursDelay: vh, meanDelay, odCost, streets, buses, corners, totalPeople, routes };
 }

@@ -185,7 +185,7 @@ def main():
     cfg_path = pathlib.Path(sys.argv[1])
     cfg = json.loads(cfg_path.read_text())
     raw = pathlib.Path(__file__).parent / "raw" / cfg["id"]
-    nb = cfg["networkBbox"]
+    nb = cfg.get("networkBbox", cfg["bbox"])
     lon0, lat0 = (nb[0] + nb[2]) / 2, (nb[1] + nb[3]) / 2
     P = Proj(lon0, lat0)
     boundary = ccw([P(*c) for c in cfg["boundaryPolygon"]])

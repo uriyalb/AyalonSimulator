@@ -3,24 +3,6 @@
   "title": "בלוק חיסין: שלוש שאלות על הרחוב",
   "intro": "הבלוק שבין קינג ג'ורג', דיזנגוף, שד' תרס\"ט ושד' בן ציון בתל אביב. בחרו שאלה, שנו את הרחובות וראו מה משתנה.",
   "streets": {
-    "kg": {
-      "name": "קינג ג'ורג'",
-      "rank": 3,
-      "speed": 40,
-      "row": 18.0,
-      "median": 0,
-      "fwd": "צפונה",
-      "back": "דרומה",
-      "segments": [
-        [
-          "n22",
-          "n4",
-          [
-            "L16"
-          ]
-        ]
-      ]
-    },
     "diz": {
       "name": "דיזנגוף",
       "rank": 3,
@@ -45,32 +27,43 @@
             "L20"
           ]
         ]
-      ]
+      ],
+      "today": {
+        "fwd": 1,
+        "back": 1,
+        "busFwd": false,
+        "busBack": false,
+        "bike": true,
+        "parking": 1
+      },
+      "boundary": true
     },
-    "tar": {
-      "name": "תרס\"ט",
-      "rank": 2,
+    "kg": {
+      "name": "קינג ג'ורג'",
+      "rank": 3,
       "speed": 40,
-      "row": 29.0,
-      "median": 10.0,
+      "row": 18.0,
+      "median": 0,
       "fwd": "צפונה",
       "back": "דרומה",
       "segments": [
         [
-          "n36",
-          "n10",
+          "n22",
+          "n4",
           [
-            "L35"
-          ]
-        ],
-        [
-          "n10",
-          "n11",
-          [
-            "L5"
+            "L16"
           ]
         ]
-      ]
+      ],
+      "today": {
+        "fwd": 1,
+        "back": 0,
+        "busFwd": false,
+        "busBack": true,
+        "bike": false,
+        "parking": 1
+      },
+      "boundary": true
     },
     "bz": {
       "name": "בן ציון",
@@ -99,7 +92,50 @@
             "L34"
           ]
         ]
-      ]
+      ],
+      "today": {
+        "fwd": 1,
+        "back": 1,
+        "busFwd": true,
+        "busBack": true,
+        "bike": true,
+        "parking": 0
+      },
+      "boundary": true
+    },
+    "tar": {
+      "name": "תרס\"ט",
+      "rank": 2,
+      "speed": 40,
+      "row": 29.0,
+      "median": 10.0,
+      "fwd": "צפונה",
+      "back": "דרומה",
+      "segments": [
+        [
+          "n36",
+          "n10",
+          [
+            "L35"
+          ]
+        ],
+        [
+          "n10",
+          "n11",
+          [
+            "L5"
+          ]
+        ]
+      ],
+      "today": {
+        "fwd": 1,
+        "back": 1,
+        "busFwd": false,
+        "busBack": false,
+        "bike": false,
+        "parking": 2
+      },
+      "boundary": true
     },
     "his": {
       "name": "חיסין",
@@ -145,19 +181,18 @@
             "L27"
           ]
         ]
-      ]
+      ],
+      "today": {
+        "fwd": 1,
+        "back": 0,
+        "busFwd": false,
+        "busBack": false,
+        "bike": false,
+        "parking": 2
+      },
+      "boundary": false,
+      "minWalk": 2.2
     }
-  },
-  "lev": {
-    "name": "לב אברהם",
-    "row": 9.2,
-    "segment": [
-      "n20",
-      "n24",
-      [
-        "L22"
-      ]
-    ]
   },
   "arms": [
     {
@@ -569,5 +604,74 @@
       40,
       21
     ]
-  }
+  },
+  "inner": [
+    {
+      "id": "lev",
+      "name": "לב אברהם",
+      "row": 9.2,
+      "minWalk": 1.8,
+      "dir": "none",
+      "segments": [
+        [
+          "n20",
+          "n24",
+          [
+            "L22"
+          ]
+        ]
+      ]
+    }
+  ],
+  "points": [
+    {
+      "id": "his0",
+      "name": "חיסין מתרס\"ט",
+      "segs": [
+        "his0"
+      ],
+      "today": "fwd"
+    },
+    {
+      "id": "hisN",
+      "name": "חיסין, צפון הגינה",
+      "segs": [
+        "his1"
+      ],
+      "today": "two"
+    },
+    {
+      "id": "hisS",
+      "name": "חיסין, דרום הגינה",
+      "segs": [
+        "his2",
+        "his3"
+      ],
+      "today": "two"
+    },
+    {
+      "id": "his4",
+      "name": "חיסין לדיזנגוף",
+      "segs": [
+        "his4"
+      ],
+      "today": "fwd"
+    },
+    {
+      "id": "lev",
+      "name": "לב אברהם",
+      "segs": [
+        "lev0"
+      ],
+      "today": "none"
+    }
+  ],
+  "blockCorners": [
+    "n22",
+    "n4",
+    "n11",
+    "n36"
+  ],
+  "name": "בלוק חיסין",
+  "card": "קינג ג'ורג', דיזנגוף, תרס\"ט ובן ציון. בלב הבלוק גינת חיסין, שרחוב חיסין עוטף אותה משני צדדיה."
 }
