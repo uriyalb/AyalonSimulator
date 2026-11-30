@@ -1,11 +1,11 @@
 // Shared map for the three questions: GIS background + the block's streets drawn from their cross-sections.
 import { at, offset, reverse, type Pt } from '../engine/geom';
 import type { Block, Seg, Strip, StripKind } from '../model/block';
-import { stripOffsets } from '../model/block';
+import { stripOffsets, treeDots } from '../model/block';
 
 export const C: Record<StripKind | 'land' | 'bld' | 'green' | 'road', string> = {
   land: '#f1ede3', bld: '#e3ded4', green: '#cfe6b8', road: '#ffffff',
-  sidewalk: '#faf8f3', lane: '#d6d9de', bus: '#f2c4bd', bike: '#a9dcb8', parking: '#c9cdd3', median: '#c6e0ae',
+  sidewalk: '#faf8f3', lane: '#d6d9de', bus: '#f2c4bd', bike: '#a9dcb8', parking: '#c9cdd3', median: '#c6e0ae', planting: '#b5d79b',
 };
 
 export type StripsOf = (seg: Seg) => Strip[];
@@ -64,7 +64,7 @@ export class BaseMap {
     ctx.fillStyle = C.bld; ctx.strokeStyle = '#d4cec2'; ctx.lineWidth = 1;
     for (const b of B.raw.background.buildings) { this.path(flat(b), true, ctx); ctx.fill(); ctx.stroke(); }
     // streets: sidewalks first, then the carriageway, then junction discs
-    for (const pass of [['sidewalk'], ['median', 'lane', 'bus', 'bike', 'parking']]) {
+    for (const pass of [['sidewalk', 'planting'], ['median', 'lane', 'bus', 'bike', 'parking']]) {
       for (const seg of B.segs) {
         const ss = this.stripsOf(seg), offs = stripOffsets(ss);
         ss.forEach((s, i) => {
@@ -82,6 +82,10 @@ export class BaseMap {
       if (r <= 0.5) continue;
       ctx.fillStyle = C.lane; ctx.beginPath(); ctx.arc(this.X(p[0]), this.Y(p[1]), r * k, 0, Math.PI * 2); ctx.fill();
     }
+    // existing trees (city canopy layer, 2024)
+    ctx.fillStyle = 'rgba(70,130,60,.28)';
+    const [bx0, by0, bx1, by1] = this.bounds;
+    for (const t of treeDots(B.raw)) { if (t[0] < bx0 - 10 || t[0] > bx1 + 10 || t[1] < by0 - 10 || t[1] > by1 + 10) continue; ctx.beginPath(); ctx.arc(this.X(t[0]), this.Y(t[1]), 1.9 * k, 0, Math.PI * 2); ctx.fill(); }
     // lane arrows
     for (const seg of B.segs) {
       const ss = this.stripsOf(seg), offs = stripOffsets(ss);
@@ -121,6 +125,12 @@ export class BaseMap {
 
   drawBase() { if (!this.bg) this.drawBg(); this.ctx.drawImage(this.bg!, 0, 0); }
 
+  /** Outline a segment's whole cross-section (selection). */
+  outline(seg: Seg, col: string) {
+    const ss = this.stripsOf(seg), half = ss.reduce((a, x) => a + x.width, 0) / 2;
+    const c = this.ctx; c.strokeStyle = col; c.lineWidth = 3 * this.dpr;
+    this.path([...offset(seg.poly.pts, half), ...reverse(offset(seg.poly.pts, -half))], true); c.stroke();
+  }
   dot(x: number, y: number, r: number, col: string) { const c = this.ctx; c.fillStyle = col; c.beginPath(); c.arc(this.X(x), this.Y(y), r, 0, Math.PI * 2); c.fill(); }
   rect(x: number, y: number, dx: number, dy: number, len: number, w: number, col: string) {
     const c = this.ctx, k = this.scale;

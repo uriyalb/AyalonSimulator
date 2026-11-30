@@ -1,117 +1,143 @@
-// Question 3: draw passages through the block and see the walking time saved.
+// Question 3: draw passages through the block; walking time from homes to the garden and the bus,
+// and across the block between its surrounding streets.
 import { mkPoly, at, type Pt } from '../engine/geom';
 import type { Block } from '../model/block';
 import { TODAY, stripsFor } from '../model/block';
-import { baseGraph, evaluate, fromPoint, routePts, snap, type Passage, type WalkResult } from '../model/walk';
-import { makePage, tabs, fmt, loop } from '../app/page';
+import { baseGraph, evaluate, snap, routeWalk, gardenPoly, anchorTime, type Passage, type WalkResult } from '../model/walk';
+import { makePage, tabs, fmt, loop, openPop, closePop } from '../app/page';
+import { Life } from '../ui/life';
+import { rand } from '../ui/particles';
+import { assign, specFromSettings } from '../model/assign';
 
 interface Q { title: string; intro: string; scenarios: { id: string; name: string; desc: string; passages: Pt[][] }[] }
 
 export function mountPaths(host: HTMLElement, B: Block) {
   const q = (B.cfg as unknown as { questions: { paths: Q } }).questions.paths;
-  const page = makePage(host, B, q, (seg) => stripsFor(B, TODAY, seg));
+  const stripsOf = (seg: Parameters<typeof stripsFor>[2]) => stripsFor(B, TODAY, seg);
+  const page = makePage(host, B, q, stripsOf);
   const G0 = baseGraph(B);
   const base = evaluate(B, G0, []);
+  const life = new Life(B, stripsOf);
+  life.setResult(assign(B, TODAY, specFromSettings(TODAY), { carScale: 0.6 }));
+  life.carScale = 0.6;
+  const garden = gardenPoly(B);
   let passages: Passage[] = [], scen = 'today', res: WalkResult = base;
-  let mode: 'view' | 'draw' | 'iso' = 'view', drawing: Pt[] = [], iso: { p: Pt; t: Float64Array } | null = null;
+  let drawing: Pt[] | null = null, focus: number | null = null;
+  let trips: { pts: Pt[]; t: number; label: string }[] = [];
 
   const apply = (id: string) => { scen = id; passages = (q.scenarios.find((s) => s.id === id)?.passages ?? []).map((pts) => ({ pts })); recompute(); };
   function recompute() {
     res = passages.length ? evaluate(B, G0, passages, base) : base;
-    if (iso) iso = { p: iso.p, t: fromPoint(res.wg.G, res.D, iso.p) };
+    life.setWalkGraph(res.wg.G, res.D, res.gardenAnchors);
     tabs(page.tabs, [...q.scenarios, ...(scen === 'mine' ? [{ id: 'mine', name: 'שלי' }] : [])], scen, apply);
     page.what.textContent = q.scenarios.find((s) => s.id === scen)?.desc ?? 'המשעולים שציירתם.';
-    renderKpi(); renderTools(); renderBottom(); buildWalkers();
+    renderKpi(); renderTools();
+    if (focus !== null) showHome(focus);
   }
   const dm = (v: number, b: number) => { const x = (v - b) * 60; return Math.abs(x) < 3 ? '<span class="d0">כמו היום</span>' : `<span class="${x < 0 ? 'dg' : 'dr'}">${x < 0 ? '−' : '+'}${fmt(Math.abs(x))} שניות לעומת היום</span>`; };
   function renderKpi() {
     page.kpi.innerHTML = `
-      <div class="good"><b>${fmt(res.crossBlock, 1)}</b>דקות הליכה לצד השני של הבלוק<small>ממוצע בין כניסות לבתים בצדדים מנוגדים. ${dm(res.crossBlock, base.crossBlock)}</small></div>
+      <div class="good"><b>${fmt(res.toGarden, 1)}</b>דקות מהבית לגינה<small>ממוצע לכל הבתים בבלוק. ${dm(res.toGarden, base.toGarden)}</small></div>
       <div><b>${fmt(res.toBus, 1)}</b>דקות לתחנת האוטובוס הקרובה<small>${dm(res.toBus, base.toBus)}</small></div>
-      <div><b>${fmt(res.toPoi, 1)}</b>דקות לדיזנגוף סנטר ולהבימה<small>ממוצע לשני היעדים. ${dm(res.toPoi, base.toPoi)}</small></div>
-      <div class="good"><b>${fmt(res.gainers)}</b>מתוך ${fmt(res.doorAnchors.length)} בתים חוסכים דקה או יותר<small>ליעד כלשהו: בית אחר בבלוק, תחנה או מוקד</small></div>`;
+      <div><b>${fmt(res.cross, 1)}</b>דקות לחצות את הבלוק<small>מנקודה ברחוב מקיף לנקודה ברחוב מקיף אחר. ${dm(res.cross, base.cross)}</small></div>
+      <div class="good"><b>${fmt(res.gainers)}</b>בתים שחוסכים דקה או יותר<small>מתוך ${fmt(res.doorAnchors.length)}, בדרך לגינה או לתחנה</small></div>`;
   }
   function renderTools() {
-    page.tools.innerHTML = `<button id="t-draw" class="${mode === 'draw' ? 'on' : ''}">${mode === 'draw' ? 'לחצו על המפה להוספת נקודות' : 'צייר משעול'}</button>
-      ${mode === 'draw' ? `<button id="t-done" class="primary" ${drawing.length < 2 ? 'disabled' : ''}>סיים משעול</button><button id="t-cancel">בטל</button>` : ''}
-      <button id="t-iso" class="${mode === 'iso' ? 'on' : ''}">זמני הליכה מנקודה</button>
-      ${passages.length ? '<button id="t-clear">מחק את כל המשעולים</button>' : ''}`;
+    page.tools.innerHTML = drawing
+      ? `<span class="hint-chip">לחצו על המפה: נקודה ליד מדרכה, נקודות בין הבתים, נקודה ליד מדרכה אחרת</span><button class="primary" id="t-done" ${drawing.length < 2 ? 'disabled' : ''}>סיים</button><button id="t-cancel">בטל</button>`
+      : `<button class="primary" id="t-draw">+ צייר משעול</button>${passages.length ? '<button id="t-clear">מחק משעולים</button>' : ''}<span class="hint-chip">לחצו על בית כדי לראות את הדרך שלו</span>`;
     const on = (id: string, f: () => void) => { const b = page.tools.querySelector<HTMLButtonElement>('#' + id); if (b) b.onclick = f; };
-    on('t-draw', () => { mode = mode === 'draw' ? 'view' : 'draw'; drawing = []; renderTools(); });
+    on('t-draw', () => { drawing = []; focus = null; closePop(page); renderTools(); });
     on('t-done', finish);
-    on('t-cancel', () => { mode = 'view'; drawing = []; renderTools(); });
-    on('t-iso', () => { mode = mode === 'iso' ? 'view' : 'iso'; if (mode !== 'iso') iso = null; renderTools(); });
+    on('t-cancel', () => { drawing = null; renderTools(); });
     on('t-clear', () => { passages = []; scen = 'mine'; recompute(); });
   }
   function finish() {
-    if (drawing.length >= 2) { passages = [...passages, { pts: drawing }]; scen = 'mine'; }
-    drawing = []; mode = 'view'; recompute();
-  }
-  function renderBottom() {
-    const ps = res.wg.passages;
-    page.controls.innerHTML = ps.length ? `<h3>המשעולים</h3><div class="tblwrap"><table class="tbl"><tr><th>#</th><th>אורך</th><th>עובר דרך בניינים</th></tr>${ps.map((p, i) => `<tr><td>${i + 1}</td><td>${fmt(p.len)} מ'</td><td>${p.buildings ? `<span class="no">${p.buildings} בניינים: צריך מעבר דרך הבניין</span>` : '<span class="ok">לא, עובר בין הבתים</span>'}</td></tr>`).join('')}</table></div>`
-      : '<p class="hint">לחצו "צייר משעול", סמנו נקודה ליד מדרכה אחת, נקודות ביניים בין הבתים ונקודה ליד מדרכה אחרת, ולחצו "סיים". הקצוות נצמדים למדרכה הקרובה.</p>';
-    page.bottom.innerHTML = `<h2 style="margin-top:0">מי מרוויח</h2><p>הנקודות על המפה הן הכניסות לבתים שבתוך הבלוק. <b style="color:#2e9e5b">ירוק</b>: הבית חוסך יותר מדקה בדרך לתחנה או למוקדים. <b style="color:#8fb33a">ירוק בהיר</b>: חוסך קצת. אפור: בלי שינוי.</p>`;
+    if (drawing && drawing.length >= 2) { passages = [...passages, { pts: drawing }]; scen = 'mine'; }
+    drawing = null; recompute();
   }
 
-  // walkers along quickest routes between entrances and destinations
-  let walkers: { poly: ReturnType<typeof mkPoly>; s: number }[] = [];
-  function buildWalkers() {
-    const G = res.wg.G, D = res.D, da = res.doorAnchors;
-    walkers = [];
-    let h = 11;
-    const rnd = () => { h = (h * 1103515245 + 12345) % 2147483648; return h / 2147483648; };
-    for (let k = 0; k < 40; k++) {
-      const i = Math.floor(rnd() * da.length), j = Math.floor(rnd() * da.length);
-      if (i === j) continue;
-      const pts = routePts(G, D, da[i], da[j]);
-      const poly = mkPoly(pts);
-      if (poly.len > 5) walkers.push({ poly, s: rnd() * poly.len });
-    }
+  // home click: routes to the garden and the bus, with times
+  let homeRoutes: Pt[][] = [];
+  function showHome(i: number) {
+    const G = res.wg.G, D = res.D, a = res.doorAnchors[i];
+    const gi = res.gardenAnchors.reduce((b, g, k) => (anchorTime(G, D, a, g) < anchorTime(G, D, a, res.gardenAnchors[b]) ? k : b), 0);
+    const si = res.stopAnchors.reduce((b, s, k) => (anchorTime(G, D, a, s) < anchorTime(G, D, a, res.stopAnchors[b]) ? k : b), 0);
+    homeRoutes = [routeWalk(G, D, a, res.gardenAnchors[gi], () => 1).pts, routeWalk(G, D, a, res.stopAnchors[si], () => 1).pts];
+    const t = (s: number) => `${fmt(s / 60, 1)} דק'`;
+    const d = (now: number, was: number) => (was - now >= 5 ? ` <span class="dg">(−${fmt(was - now)} ש')</span>` : '');
+    const px = page.map.X(a.p[0]) / page.map.dpr, py = page.map.Y(a.p[1]) / page.map.dpr;
+    openPop(page, px, py, `<h3>מהבית הזה</h3><p>לגינה: <b>${t(res.garden[i])}</b>${d(res.garden[i], base.garden[i])}</p><p>לתחנה הקרובה: <b>${t(res.bus[i])}</b>${d(res.bus[i], base.bus[i])}</p><p class="muted small">הדרך מסומנת על המפה. כולל המתנה ממוצעת ברמזור במעברי חצייה.</p>`);
+    page.pop.querySelector<HTMLButtonElement>('.x')!.onclick = () => { focus = null; homeRoutes = []; closePop(page); };
   }
 
   const cv = page.map.cv;
   cv.addEventListener('click', (e) => {
     const r = cv.getBoundingClientRect();
     const w = page.map.toWorld(e.clientX - r.left, e.clientY - r.top);
-    if (mode === 'draw') {
-      if (!drawing.length) { const a = snap(res.wg.G, w); if (a) { drawing.push(a.p); renderTools(); } return; }
-      drawing.push(w); renderTools();
-    } else if (mode === 'iso') { iso = { p: w, t: fromPoint(res.wg.G, res.D, w) }; }
+    if (drawing) {
+      if (!drawing.length) { const a = snap(res.wg.G, w); if (a && Math.hypot(a.p[0] - w[0], a.p[1] - w[1]) < 25) drawing.push(a.p); }
+      else drawing.push(w);
+      renderTools(); return;
+    }
+    let best = -1, bd = 8;
+    res.doorAnchors.forEach((a, i) => { const d = Math.hypot(a.p[0] - w[0], a.p[1] - w[1]); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) { focus = best; showHome(best); } else { focus = null; homeRoutes = []; closePop(page); }
   });
-  cv.addEventListener('dblclick', () => { if (mode === 'draw') finish(); });
+  cv.addEventListener('dblclick', () => { if (drawing) finish(); });
 
-  page.legend.innerHTML = `<span><i style="background:#3559c7"></i>הולך רגל</span><span><s style="background:#e8590c"></s>משעול</span><span><i style="background:#2e9e5b"></i>בית שחוסך דקה+</span><span><s style="background:rgba(46,158,91,.8)"></s>עד 3 דק' (במצב "זמני הליכה")</span><span><s style="background:rgba(240,180,0,.8)"></s>3-5 דק'</span>`;
+  page.legend.innerHTML = `<span><i style="background:#2e9e5b"></i>עד דקה לגינה</span><span><i style="background:#e0a100"></i>1-2 דק'</span><span><i style="background:#e8590c"></i>יותר</span><span><s style="background:#e8590c"></s>משעול</span><span><i style="background:#3559c7"></i>הולך רגל</span>`;
   page.method.innerHTML = [
-    'רשת ההליכה: שתי המדרכות של כל רחוב, מעברי חצייה בכל צומת ולב אברהם. משעול שמצוירים מתחבר למדרכה הקרובה בשני קצותיו.',
-    'מהירות הליכה 1.3 מ\' בשנייה. במעבר חצייה מרומזר מוסיפים את ההמתנה הממוצעת לירוק: (מחזור − ירוק)² / (2 × מחזור), כ-14 שניות. במעבר בלי רמזור 2 שניות.',
-    'הבתים: כל בניין בתוך הבלוק (מתוך שכבת המבנים העירונית) מקבל כניסה במדרכה הקרובה. יעדים: תחנות האוטובוס, דיזנגוף סנטר, כיכר הבימה, והבתים בצד השני של הבלוק.',
-    'הזמנים הם המסלול הקצר ביותר, מחושבים בדיוק בכל שינוי. אין כאן הנחות על כמה אנשים הולכים, רק כמה זמן לוקחת ההליכה.',
-    'משעול שעובר דרך בניין מסומן. במציאות זה דורש מעבר בלובי, זיקת הנאה או הריסה.',
+    'רשת ההליכה: שתי המדרכות של כל רחוב, מעברי החצייה בצמתים, שני חלקי חיסין משני צדי הגינה, ולב אברהם. משעול שמציירים מתחבר למדרכה הקרובה בשני קצותיו.',
+    'מהירות הליכה 1.3 מ\' לשנייה. במעבר חצייה מרומזר מוסיפים את ההמתנה הממוצעת לירוק, כ-14 שניות. במעבר בלי רמזור 2 שניות.',
+    'בתים: לכל בניין בבלוק (שכבת המבנים העירונית) יש כניסה במדרכה הקרובה. הגינה: השטח הירוק שבין שני חלקי חיסין, עם כניסות מהמדרכות הסמוכות.',
+    'חציית הבלוק: 12 נקודות קבועות על הרחובות המקיפים (4 פינות ו-2 נקודות לאורך כל רחוב). מחשבים את הממוצע על כל זוג נקודות שנמצאות על רחובות שונים. על המפה מוצגות חציות אקראיות.',
+    'הזמנים הם הדרך הקצרה ביותר, ומחושבים מחדש בדיוק בכל שינוי.',
   ].map((x) => `<li>${x}</li>`).join('');
 
   apply('today');
-  loop(host, (dt) => {
-    const m = page.map, ctx = m.ctx;
-    m.drawBase();
-    if (iso) {
-      const G = res.wg.G;
-      for (const e of G.edges) {
-        const t = Math.min(iso.t[e.a], iso.t[e.b]) / 60;
-        ctx.strokeStyle = t < 3 ? 'rgba(46,158,91,.8)' : t < 5 ? 'rgba(240,180,0,.8)' : 'rgba(150,150,150,.5)';
-        ctx.lineWidth = 4 * m.dpr; m.path(e.poly.pts); ctx.stroke();
-      }
-      m.dot(iso.p[0], iso.p[1], 7 * m.dpr, '#1f5fbf');
+  life.warm(40);
+  let tt = 0;
+  loop(host, (dt0) => {
+    const dt = dt0 * 1.5, m = page.map, ctx = m.ctx;
+    life.step(dt);
+    tt += dt0;
+    if (tt > 3.5 && res.crossPts.length > 1) {
+      tt = 0;
+      const i = Math.floor(rand() * res.crossPts.length);
+      let j = Math.floor(rand() * res.crossPts.length);
+      if (res.crossPts[i].streets.some((s) => res.crossPts[j].streets.includes(s))) j = (j + 4) % res.crossPts.length;
+      const a = res.crossPts[i].a, b = res.crossPts[j].a;
+      trips.push({ pts: routeWalk(res.wg.G, res.D, a, b, () => 1).pts, t: 0, label: `${fmt(anchorTime(res.wg.G, res.D, a, b) / 60, 1)} דק'` });
     }
-    ctx.setLineDash([6 * m.dpr, 4 * m.dpr]);
-    for (const p of res.wg.passages) { ctx.strokeStyle = p.buildings ? '#d93a2b' : '#e8590c'; ctx.lineWidth = 4 * m.dpr; m.path(p.pts); ctx.stroke(); }
-    if (drawing.length) { ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 3 * m.dpr; m.path(drawing); ctx.stroke(); }
+    for (const t of trips) t.t += dt0;
+    trips = trips.filter((t) => t.t < 3.4);
+    m.drawBase();
+    // garden
+    ctx.strokeStyle = 'rgba(46,158,91,.9)'; ctx.lineWidth = 2.5 * m.dpr; m.path(garden, true); ctx.stroke();
+    // passages
+    ctx.setLineDash([6 * m.dpr, 4 * m.dpr]); ctx.strokeStyle = '#e8590c'; ctx.lineWidth = 4 * m.dpr;
+    for (const p of res.wg.passages) { m.path(p.pts); ctx.stroke(); }
+    if (drawing?.length) { ctx.strokeStyle = '#1f5fbf'; m.path(drawing); ctx.stroke(); }
     ctx.setLineDash([]);
-    for (const p of drawing) m.dot(p[0], p[1], 4 * m.dpr, '#1f5fbf');
+    for (const p of drawing ?? []) m.dot(p[0], p[1], 4 * m.dpr, '#1f5fbf');
+    // random crossings
+    for (const t of trips) {
+      const al = Math.max(0, 1 - t.t / 3.4);
+      ctx.strokeStyle = `rgba(31,95,191,${0.75 * al})`; ctx.lineWidth = 3 * m.dpr; m.path(t.pts); ctx.stroke();
+      const e = t.pts[t.pts.length - 1];
+      ctx.fillStyle = `rgba(31,95,191,${al})`; ctx.font = `700 ${Math.round(12 * m.dpr)}px Heebo, Arial`; ctx.textAlign = 'center';
+      ctx.fillText(t.label, m.X(e[0]), m.Y(e[1]) - 8 * m.dpr);
+    }
+    for (const r of homeRoutes) { ctx.strokeStyle = 'rgba(28,31,36,.85)'; ctx.lineWidth = 3.5 * m.dpr; m.path(r); ctx.stroke(); }
+    // homes coloured by minutes to the garden; a ring when they gained
     res.doorAnchors.forEach((a, i) => {
-      const s = res.perDoor[i] ?? 0;
-      m.dot(a.p[0], a.p[1], 3.2 * m.dpr, s >= 60 ? '#2e9e5b' : s >= 15 ? '#8fb33a' : '#9aa0a8');
+      const s = res.garden[i];
+      const col = s < 60 ? '#2e9e5b' : s < 120 ? '#e0a100' : '#e8590c';
+      m.dot(a.p[0], a.p[1], (i === focus ? 5.5 : 3.6) * m.dpr, col);
+      if (base.garden[i] - s >= 30 || base.bus[i] - res.bus[i] >= 30) { ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 1.5 * m.dpr; ctx.beginPath(); ctx.arc(m.X(a.p[0]), m.Y(a.p[1]), 6 * m.dpr, 0, Math.PI * 2); ctx.stroke(); }
     });
-    for (const w of walkers) { w.s = (w.s + 1.3 * 3 * dt) % w.poly.len; const q = at(w.poly, w.s); m.dot(q.x, q.y, Math.max(1.6 * m.dpr, 0.5 * m.scale), '#3559c7'); }
+    life.draw(m);
   });
+  void mkPoly; void at;
 }

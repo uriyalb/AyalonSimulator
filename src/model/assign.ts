@@ -157,11 +157,24 @@ function shortest(net: Net, B: Block, o: string, cost: Map<Arc, number>): Paths 
   return res;
 }
 
+/** Capacity vs actual use, people per hour, at one screenline across the street. */
+export interface CapAct { cap: number; act: number }
+export interface StreetFlows {
+  dir: Record<'fwd' | 'back', { car: CapAct; bus: CapAct; bike: CapAct; lanes: number; busLane: boolean }>;
+  walk: { cap: number; act: number; width: number; los: LOS; over: boolean };
+  cap: number; act: number; road: CapAct;
+  cars: number; buses: number; busRiders: number; bikes: number; peds: number; people: number; maxX: number;
+}
+// people per hour a strip can move (comparable to NACTO's 'people per lane' figures): a bus lane at
+// 80 buses/h x 60, a bike lane at 2,000 per direction, a sidewalk at HCM's LOS C flow (33 ped/min/m)
+export const CAP = { busLane: 80 * 60, bikeLane: 2000, walkPerMetreMin: 33 };
+
 export interface Result {
   flow: Map<Arc, number>; appr: Map<Arc, Approach>; speed: Map<Arc, number>; net: Net;
   served: number; unserved: number; vehHoursDelay: number; meanDelay: number;
   odCost: Map<string, number>;
-  streets: Record<StreetId, { cars: number; buses: number; busRiders: number; bikes: number; peds: number; people: number; walk: number; walkLos: LOS; maxX: number }>;
+  streets: Record<StreetId, StreetFlows>;
+  routes: { o: string; d: string; v: number; arcs: Arc[] }[];
   buses: { name: string; ok: boolean; time: number; riders: number; perHour: number }[];
   corners: { node: string; name: string; delay: number; los: LOS; maxX: number }[];
   totalPeople: number;
@@ -210,8 +223,13 @@ export function assign(B: Block, set: Record<StreetId, StreetSet>, spec: SpecFn,
     }
     const cost = costOf(flow, appr);
     const odCost = new Map<string, number>();
-    for (const o of new Set(od.map((x) => x.o))) { const p = shortest(net, B, o, cost); for (const [d, c] of p.cost) odCost.set(o + '>' + d, c); }
-    return { flow, appr, odCost };
+    const routes: Result['routes'] = [];
+    for (const o of new Set(od.map((x) => x.o))) {
+      const p = shortest(net, B, o, cost);
+      for (const [d, c] of p.cost) odCost.set(o + '>' + d, c);
+      for (const x of od) if (x.o === o && p.path.has(x.d) && x.v > 0) routes.push({ o, d: x.d, v: x.v, arcs: p.path.get(x.d)! });
+    }
+    return { flow, appr, odCost, routes };
   };
   let od = od0;
   let r = run(od);
@@ -226,7 +244,7 @@ export function assign(B: Block, set: Record<StreetId, StreetSet>, spec: SpecFn,
     });
     r = run(od);
   }
-  const { flow, appr, odCost } = r;
+  const { flow, appr, odCost, routes } = r;
   const served = od.reduce((s, x) => s + (odCost.has(x.o + '>' + x.d) ? x.v : 0), 0);
   // trips with no legal route inside the map (they must go around the block)
   const unserved = od0.reduce((s, x) => s + (odCost.has(x.o + '>' + x.d) ? 0 : x.v), 0);
@@ -252,28 +270,44 @@ export function assign(B: Block, set: Record<StreetId, StreetSet>, spec: SpecFn,
     const riders = ln.perHour * A.busOcc * (base && base.time > 0 ? Math.max(0.5, Math.min(1.5, (t / base.time) ** -0.4)) : 1);
     return { name: ln.name, ok, time: t, riders, perHour: ln.perHour };
   });
-  // per street
+  // per street: capacity vs actual, per direction, at the street's busiest point
   const streets = {} as Result['streets'];
   for (const st of STREETS) {
     const segs = B.bySt[st];
     const s = set[st], c = B.cfg.streets[st];
-    let cars = 0, maxX = 0;
-    for (const seg of segs) {
-      const f = net.arcs.filter((a) => a.seg === seg).reduce((t, a) => t + (flow.get(a) ?? 0), 0);
-      cars = Math.max(cars, f);
-      for (const a of net.arcs.filter((x) => x.seg === seg)) maxX = Math.max(maxX, appr.get(a)?.x ?? 0);
-    }
-    const onSt = lines.filter((l) => l.ok && l.arcs.some((a) => a.seg.street === st));
-    const busesH = onSt.reduce((t, l) => t + l.ln.perHour, 0);
-    const busRiders = onSt.reduce((t, l) => t + buses.find((b) => b.name === l.ln.name)!.riders, 0);
+    const arcsOf = (d: 'fwd' | 'back') => net.arcs.filter((a) => segs.includes(a.seg) && a.dir === d);
+    let maxX = 0;
+    for (const a of net.arcs.filter((x) => segs.includes(x.seg))) maxX = Math.max(maxX, appr.get(a)?.x ?? 0);
     const anyLane = s.fwd + s.back > 0;
-    const bikes = (s.bike ? B.cfg.bikes.withLane : anyLane ? B.cfg.bikes.withoutLane : B.cfg.bikes.withoutLane * 1.5) * (c.rank === 1 ? 0.4 : 1);
+    const bikesTot = (s.bike ? B.cfg.bikes.withLane : anyLane ? B.cfg.bikes.withoutLane : B.cfg.bikes.withoutLane * 1.5) * (c.rank === 1 ? 0.4 : 1);
+    const dir = {} as StreetFlows['dir'];
+    for (const d of ['fwd', 'back'] as const) {
+      const arcs = arcsOf(d).filter((a) => a.lanes > 0);
+      const lanes = d === 'fwd' ? s.fwd : s.back, busLane = d === 'fwd' ? s.busFwd : s.busBack;
+      // car capacity: the bottleneck of this direction (a signal's green share, or the lanes themselves)
+      let capV = lanes > 0 ? lanes * A.satFlow * 0.85 : 0;
+      for (const a of arcs) { const ap = appr.get(a); if (ap?.signal && ap.c > 0) capV = Math.min(capV, ap.c); }
+      const actV = Math.max(0, ...arcs.map((a) => flow.get(a) ?? 0));
+      const lineRiders = lines.filter((l) => l.ok && l.arcs.some((a) => segs.includes(a.seg) && a.dir === d)).reduce((t, l) => t + buses.find((b) => b.name === l.ln.name)!.riders, 0);
+      dir[d] = {
+        car: { cap: capV * A.carOcc, act: actV * A.carOcc },
+        bus: { cap: busLane ? CAP.busLane : 0, act: lineRiders },
+        bike: { cap: s.bike ? CAP.bikeLane : 0, act: bikesTot / 2 },
+        lanes, busLane,
+      };
+    }
     const walkW = sidewalk(c, s);
-    // more room to walk invites some more walking (capped): +4% per extra metre over today
-    const peds = B.cfg.peds[st];
     const eff = Math.max(0.6, walkW - 0.8);
-    const unit = peds / 2 / 60 / eff;
-    streets[st] = { cars, buses: busesH, busRiders, bikes, peds, people: cars * A.carOcc + busRiders + bikes + peds, walk: walkW, walkLos: losFlow(unit), maxX };
+    const peds = B.cfg.peds[st];
+    const walkCap = 2 * eff * CAP.walkPerMetreMin * 60;
+    const walk = { cap: walkCap, act: Math.min(peds, walkCap), width: walkW, los: losFlow(peds / 2 / 60 / eff), over: peds > walkCap };
+    const cap = dir.fwd.car.cap + dir.back.car.cap + dir.fwd.bus.cap + dir.back.bus.cap + dir.fwd.bike.cap + dir.back.bike.cap + walk.cap;
+    const act = dir.fwd.car.act + dir.back.car.act + dir.fwd.bus.act + dir.back.bus.act + dir.fwd.bike.act + dir.back.bike.act + walk.act;
+    const cars = (dir.fwd.car.act + dir.back.car.act) / A.carOcc;
+    const busRiders = dir.fwd.bus.act + dir.back.bus.act;
+    const busesH = lines.filter((l) => l.ok && l.arcs.some((a) => segs.includes(a.seg))).reduce((t, l) => t + l.ln.perHour, 0);
+    const road = { cap: cap - walk.cap, act: act - walk.act };
+    streets[st] = { dir, walk, cap, act, road, cars, buses: busesH, busRiders, bikes: bikesTot, peds, people: act, maxX };
   }
   const corners = Object.keys(B.cfg.corners).map((node) => {
     const ins = (net.byNode.get(node) ?? []).filter((a) => a.lanes > 0);
@@ -285,5 +319,5 @@ export function assign(B: Block, set: Record<StreetId, StreetSet>, spec: SpecFn,
   const totalCars = served;
   const meanDelay = totalCars ? (vh * 3600) / totalCars : 0;
   const totalPeople = STREETS.reduce((s, st) => s + streets[st].people, 0);
-  return { flow, appr, speed, net, served, unserved, vehHoursDelay: vh, meanDelay, odCost, streets, buses, corners, totalPeople };
+  return { flow, appr, speed, net, served, unserved, vehHoursDelay: vh, meanDelay, odCost, streets, buses, corners, totalPeople, routes };
 }

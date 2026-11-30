@@ -208,6 +208,19 @@ def main():
             ring = ring[:-1]
         if len(ring) >= 3:
             buildings.append(ring)
+    canopy = []
+    for f in load(raw, "canopy"):
+        g = f["geometry"]
+        if not g:
+            continue
+        polys = [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
+        for poly in polys:
+            ring = [P(*c[:2]) for c in poly[0]]
+            # light simplification: keep every other vertex of long rings
+            if len(ring) > 10:
+                k = -(-len(ring) // 10)
+                ring = ring[::k]
+            canopy.append(ring)
     green = []
     for f in load(raw, "green"):
         g = f["geometry"]
@@ -371,6 +384,7 @@ def main():
         "background": {
             "buildings": [[c for q in b for c in (round(q[0], 1), round(q[1], 1))] for b in buildings if vx0 - 50 < b[0][0] < vx1 + 50 and vy0 - 50 < b[0][1] < vy1 + 50],
             "green": [[c for q in g for c in (round(q[0], 1), round(q[1], 1))] for g in green],
+            "canopy": [[c for q in g for c in (round(q[0], 1), round(q[1], 1))] for g in canopy if x0 - 10 < g[0][0] < x1 + 10 and y0 - 10 < g[0][1] < y1 + 10],
             "streets": [{"name": s["name"], "type": s["type"], "pts": [c for q in s["pts"] for c in (round(q[0], 1), round(q[1], 1))]} for s in bg_streets],
         },
         "source": "Tel Aviv-Yafo municipal GIS (gisn.tel-aviv.gov.il IView2), fetched by fetch_tlv_gis.py",

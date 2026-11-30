@@ -22,6 +22,7 @@ LAYERS = {
     "bus_stops": 956,        # תחנות אוטובוס
     "buildings": 513,        # מבנים
     "trees": 628,            # עצים
+    "canopy": 574,           # חופות עצים 2024 (polygons)
     "businesses": 925,       # עסקים
     "loading_signs": 449,    # תמרורי פריקה וטעינה
     "loading_lines": 450,    # קוי פריקה וטעינה
