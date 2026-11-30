@@ -1,0 +1,21 @@
+{
+  "name": "block-traffic-sim",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "sweep": "tsx scripts/sweep.ts",
+    "data": "python3 data-pipeline/fetch_tlv_gis.py blocks/hissin/block.json && python3 data-pipeline/build_block.py blocks/hissin/block.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.1",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3",
+    "vite": "6.4.1",
+    "vitest": "3.2.4"
+  }
+}

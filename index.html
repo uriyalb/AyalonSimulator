@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>בלוק חיסין: סימולטור רחוב</title>
+<meta name="description" content="סימולציה של מכוניות, אוטובוסים, אופניים והולכי רגל בבלוק חיסין בתל אביב. משנים חתך רחוב וכיוון נסיעה, ורואים כמה אנשים עוברים ואיפה נתקעים.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700&family=IBM+Plex+Sans+Hebrew:wght@700&display=swap" rel="stylesheet">
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title"></h1>
+  <p id="subtitle" class="lead"></p>
+  <p>כל נקודה במפה היא אדם או רכב: מכוניות, אוטובוסים, רכבי חלוקה, רוכבי אופניים והולכי רגל. כל אחד מהם יודע לאן הוא נוסע או הולך, עוצר ברמזור, מחכה לפער בתנועה ומאט כשצפוף. בחרו תרחיש, או לחצו על רחוב כדי לשנות את החתך שלו.</p>
+
+  <div class="tabs" id="tabs"></div>
+  <p class="what" id="what"></p>
+
+  <div class="bar">
+    <button id="pp">עצור</button>
+    <button id="again">הרץ מחדש</button>
+    <span class="spd" id="spd"><span>מהירות</span></span>
+    <label class="hour">שעה <select id="hour"></select></label>
+  </div>
+  <div class="views" id="views"></div>
+
+  <div class="mapwrap"><canvas id="map"></canvas><div class="clock" id="clock"></div></div>
+  <div class="legend" id="legend"></div>
+
+  <div class="kpi" id="kpi"></div>
+
+  <section class="panel" id="panel"></section>
+
+  <details class="demand" id="demand">
+    <summary>הנחות הביקוש (אפשר לשנות)</summary>
+    <div class="sliders" id="sliders"></div>
+  </details>
+
+  <h2>מי עובר בכל רחוב</h2>
+  <p class="sub">אנשים בשעה בקטע העמוס של כל רחוב, בשני הכיוונים ובשתי המדרכות. אוטובוס נספר לפי מספר הנוסעים בו.</p>
+  <div id="streets"></div>
+
+  <h2>השוואת תרחישים</h2>
+  <p class="sub">כל תרחיש רץ פעמיים חצי שעה של סימולציה (אחרי 10 דקות חימום), עם אותו ביקוש ואותם מספרים אקראיים, והתוצאות ממוצעות. הבדלים של פחות מ-10% בעיכוב הם בתחום הרעש של הסימולציה.</p>
+  <button id="compare" class="primary">השוו את כל התרחישים</button>
+  <div id="cmp"></div>
+
+  <h2>איך זה בנוי</h2>
+  <ul class="note" id="method"></ul>
+  <h2>מה צריך לבדוק בשטח</h2>
+  <ul class="note" id="field"></ul>
+  <p class="note small">מפה, רחובות, רמזורים, תחנות, שבילי אופניים ועצים: שכבות ה-GIS של עיריית תל אביב-יפו. סימולציה, לא ספירת תנועה.</p>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
