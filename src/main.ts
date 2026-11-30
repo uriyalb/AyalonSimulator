@@ -61,11 +61,15 @@ function renderTabs() {
   add.className = 'add';
   add.onclick = () => { cur = forkScenario(cur); rebuild(); };
   tabs.appendChild(add);
-  $('what').innerHTML = `${cur.description}${cur.id.startsWith('my') ? ' <button class="link" id="del-sc">מחק תרחיש</button> <button class="link" id="exp-sc">ייצוא JSON</button>' : ''}${model?.warnings.length ? `<br><span class="warn">${model.warnings.join(' · ')}</span>` : ''}`;
+  $('what').innerHTML = `${cur.description}${cur.id.startsWith('my') ? ' <button class="link" id="del-sc">מחק תרחיש</button> <button class="link" id="exp-sc">העתק כ-JSON</button>' : ''}${model?.warnings.length ? `<br><span class="warn">${model.warnings.join(' · ')}</span>` : ''}`;
   const del = document.getElementById('del-sc');
   if (del) del.onclick = () => { scenarios.splice(scenarios.indexOf(cur), 1); saveCustom(); cur = scenarios[0]; rebuild(false); };
   const exp = document.getElementById('exp-sc');
-  if (exp) exp.onclick = () => { const blob = new Blob([JSON.stringify(cur, null, 2)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${cur.id}.json`; a.click(); };
+  if (exp) exp.onclick = () => {
+    const text = JSON.stringify(cur, null, 2);
+    const show = () => { const t = document.createElement('textarea'); t.value = text; t.rows = 10; t.style.width = '100%'; $('what').appendChild(t); t.select(); };
+    navigator.clipboard?.writeText(text).then(() => { exp.textContent = 'הועתק'; }, show) ?? show();
+  };
 }
 
 function forkScenario(from: ScenarioDef): ScenarioDef {
@@ -253,15 +257,16 @@ function renderKpis() {
   const mins = Math.round(s.minutes);
   $('clock').textContent = `${String(demand.hour).padStart(2, '0')}:${String(Math.floor(mins % 60)).padStart(2, '0')} · ${mins} דקות נמדדו`;
   const wn = s.worstNode, ww = s.worstWalk;
+  const early = s.minutes < 3; // per-hour rates from the first minutes are mostly noise
   $('kpi').innerHTML = `
-    <div class="good"><b>${fmt(s.personsPerHour)}</b>אנשים בשעה עוברים באזור<small>הליכה ${fmt(s.byMode.walk)} · אוטובוס ${fmt(s.byMode.bus)} · רכב ${fmt(s.byMode.car)} · אופניים ${fmt(s.byMode.bike)}</small></div>
+    <div class="good"><b>${early ? '…' : fmt(s.personsPerHour)}</b>אנשים בשעה עוברים באזור<small>${early ? 'מודד, המספר יופיע אחרי 3 דקות סימולציה' : `הליכה ${fmt(s.byMode.walk)} · אוטובוס ${fmt(s.byMode.bus)} · רכב ${fmt(s.byMode.car)} · אופניים ${fmt(s.byMode.bike)}`}</small></div>
     <div class="${s.vehDelay > 120 ? 'bad' : ''}"><b>${fmt(s.vehDelay / 60, 1)}</b>דקות עיכוב לנסיעה ברכב<small>לעומת נסיעה בכביש פנוי, כולל המתנה לפני הכניסה</small></div>
     <div class="${s.outside > 20 ? 'bad' : ''}"><b>${fmt(s.outside)}</b>מכוניות תקועות לפני הכניסה למפה<small>כשהן רבות, הביקוש גדול מהקיבולת</small></div>
     <div class="${wn && wn.los >= 'E' ? 'bad' : ''}"><b>${wn ? los(wn.los) : '–'}</b>הצומת העמוס ביותר<small>${wn ? `${wn.name}: ${fmt(wn.delay)} ש' לרכב` : ''}</small></div>
     <div class="${ww && ww.losFlow >= 'D' ? 'bad' : ''}"><b>${ww ? los(ww.losFlow) : '–'}</b>המדרכה העמוסה ביותר<small>${ww ? `${ww.name}: ${fmt(ww.perHour)} הולכים בשעה על ${ww.eff.toFixed(1)} מ'` : ''}</small></div>
     <div><b>${fmt(s.crossWait)}</b>שניות המתנה במעבר חצייה<small>ממוצע לכל הולך רגל שחיכה</small></div>`;
   const max = Math.max(1, ...s.streets.map((r) => r.persons));
-  $('streets').innerHTML = `<table class="tbl streets"><tr><th>רחוב</th><th>מכוניות</th><th>אוטובוסים</th><th>אופניים</th><th>הולכי רגל</th><th>אנשים בשעה</th></tr>${s.streets.map((r) => `<tr><td>${r.name}</td><td>${fmt(r.cars)}</td><td>${fmt(r.buses)}</td><td>${fmt(r.bikes)}</td><td>${fmt(r.peds)}</td><td class="barcell"><span class="bar" style="width:${(r.persons / max) * 100}%"></span><b>${fmt(r.persons)}</b></td></tr>`).join('')}</table>`;
+  $('streets').innerHTML = `<div class="tblwrap"><table class="tbl streets"><tr><th>רחוב</th><th>מכוניות</th><th>אוטובוסים</th><th>אופניים</th><th>הולכי רגל</th><th>אנשים בשעה</th></tr>${s.streets.map((r) => `<tr><td>${r.name}</td><td>${fmt(r.cars)}</td><td>${fmt(r.buses)}</td><td>${fmt(r.bikes)}</td><td>${fmt(r.peds)}</td><td class="barcell"><span class="bar" style="width:${(r.persons / max) * 100}%"></span><b>${fmt(r.persons)}</b></td></tr>`).join('')}</table></div>`;
 }
 
 // ---------------- comparison ----------------
