@@ -1,0 +1,303 @@
+// Question 3: walking network of the block (both sidewalks of every street, crossings at junctions with
+// the mean signal wait, Lev Avraham) plus passages drawn by the user. Shortest walking times between
+// building entrances, bus stops and destinations, before and after.
+import type { Pt } from '../engine/geom';
+import { mkPoly, offset, cut, distToPoly, segIntersect, type Poly } from '../engine/geom';
+import type { Block, Seg, StreetId } from './block';
+import { TODAY, sidewalk } from './block';
+
+export const WALK = 1.3; // m/s
+export interface PNode { id: number; p: Pt; gate?: boolean }
+export interface PEdge { id: number; a: number; b: number; poly: Poly; sec: number; kind: 'sidewalk' | 'crossing' | 'corner' | 'passage' | 'lev' | 'door'; street?: string; passage?: number }
+export interface Graph { nodes: PNode[]; edges: PEdge[]; adj: PEdge[][] }
+export interface Passage { pts: Pt[] }
+export interface Anchor { e: number; s: number; p: Pt }
+
+const signalWait = (C = 90, g = 40) => ((C - g) ** 2) / (2 * C); // mean wait for a random arrival
+
+function addNode(G: Graph, p: Pt, gate = false): number { G.nodes.push({ id: G.nodes.length, p, gate }); G.adj.push([]); return G.nodes.length - 1; }
+function addEdge(G: Graph, a: number, b: number, pts: Pt[], kind: PEdge['kind'], extra = 0, more: Partial<PEdge> = {}): PEdge {
+  const poly = mkPoly(pts);
+  const e: PEdge = { id: G.edges.length, a, b, poly, sec: poly.len / WALK + extra, kind, ...more };
+  G.edges.push(e); G.adj[a].push(e); G.adj[b].push(e);
+  return e;
+}
+
+function walkHalf(B: Block, seg: Seg): { off: number; carriage: number } {
+  if (seg.street === 'arm') { const r = seg.arm!.row; return { off: r / 2 - 2, carriage: r - 8 }; }
+  if (seg.street === 'lev') return { off: 0, carriage: 0 };
+  const c = B.cfg.streets[seg.street as StreetId], s = TODAY[seg.street as StreetId];
+  const sw = sidewalk(c, s);
+  return { off: c.row / 2 - sw / 2, carriage: c.row - 2 * sw };
+}
+
+/** Base walking graph (without passages). */
+export function baseGraph(B: Block): Graph {
+  const G: Graph = { nodes: [], edges: [], adj: [] };
+  // arms of every junction, CCW
+  const ends = new Map<string, { seg: Seg; atA: boolean; ang: number }[]>();
+  for (const seg of B.segs) for (const atA of [true, false]) {
+    const n = atA ? seg.a : seg.b;
+    const p = B.nodes.get(n)!;
+    const q = atA ? seg.poly.pts[Math.min(1, seg.poly.pts.length - 1)] : seg.poly.pts[seg.poly.pts.length - 2];
+    if (!ends.has(n)) ends.set(n, []);
+    ends.get(n)!.push({ seg, atA, ang: Math.atan2(q[1] - p[1], q[0] - p[0]) });
+  }
+  // setbacks: clear the crossing streets
+  const setback = (n: string, seg: Seg) => {
+    if (B.gates.has(n)) return 0;
+    const others = ends.get(n)!.filter((x) => x.seg !== seg).map((x) => walkHalf(B, x.seg).carriage / 2);
+    return Math.min(14, Math.max(4, Math.max(0, ...others) + 2));
+  };
+  // sidewalk lines: left/right of each segment (a->b), trimmed at both ends
+  const sideEnd = new Map<string, number>(); // `${seg}:${side}:${a|b}` -> node
+  for (const seg of B.segs) {
+    const { off } = walkHalf(B, seg);
+    const sides: ('L' | 'R' | 'C')[] = seg.street === 'lev' ? ['C'] : ['L', 'R'];
+    for (const side of sides) {
+      const base = mkPoly(offset(seg.poly.pts, side === 'L' ? off : side === 'R' ? -off : 0));
+      const pts = cut(base, setback(seg.a, seg), base.len - setback(seg.b, seg));
+      const na = addNode(G, pts[0], B.gates.has(seg.a)), nb = addNode(G, pts[pts.length - 1], B.gates.has(seg.b));
+      sideEnd.set(`${seg.id}:${side}:a`, na); sideEnd.set(`${seg.id}:${side}:b`, nb);
+      const st = seg.street === 'arm' ? seg.arm!.name : seg.street === 'lev' ? B.cfg.lev.name : B.cfg.streets[seg.street as StreetId].name;
+      addEdge(G, na, nb, pts, seg.street === 'lev' ? 'lev' : 'sidewalk', 0, { street: st });
+    }
+  }
+  // corners and crossings
+  for (const [n, arms] of ends) {
+    if (B.gates.has(n) || arms.length < 2) continue;
+    arms.sort((x, y) => x.ang - y.ang);
+    const signal = !!B.cfg.corners[n];
+    // outward left of an arm = segment-left if the junction is the segment's a end
+    const endOf = (x: { seg: Seg; atA: boolean }, outward: 'left' | 'right') => {
+      if (x.seg.street === 'lev') return sideEnd.get(`${x.seg.id}:C:${x.atA ? 'a' : 'b'}`)!;
+      const side = (outward === 'left') === x.atA ? 'L' : 'R';
+      return sideEnd.get(`${x.seg.id}:${side}:${x.atA ? 'a' : 'b'}`)!;
+    };
+    for (let i = 0; i < arms.length; i++) {
+      const A = arms[i], Bm = arms[(i + 1) % arms.length];
+      const p = endOf(A, 'left'), q = endOf(Bm, 'right');
+      if (p !== q) addEdge(G, p, q, [G.nodes[p].p, G.nodes[q].p], 'corner');
+      // crossing over arm A (from its right to its left side)
+      if (A.seg.street !== 'lev') {
+        const r = endOf(A, 'right'), l = endOf(A, 'left');
+        addEdge(G, r, l, [G.nodes[r].p, G.nodes[l].p], 'crossing', signal ? signalWait() : 2);
+      }
+    }
+  }
+  return G;
+}
+
+/** Snap a point to the nearest sidewalk-like edge. */
+export function snap(G: Graph, p: Pt, kinds: PEdge['kind'][] = ['sidewalk', 'lev', 'passage']): Anchor | null {
+  let best: Anchor | null = null, bd = Infinity;
+  for (const e of G.edges) {
+    if (!kinds.includes(e.kind)) continue;
+    const r = distToPoly(e.poly, p[0], p[1]);
+    if (r.d < bd) { bd = r.d; const q = e.poly; best = { e: e.id, s: r.s, p: pointAt(q, r.s) }; }
+  }
+  return best;
+}
+function pointAt(q: Poly, s: number): Pt {
+  for (let i = 1; i < q.pts.length; i++) if (q.cum[i] >= s || i === q.pts.length - 1) {
+    const t = (s - q.cum[i - 1]) / Math.max(1e-9, q.cum[i] - q.cum[i - 1]);
+    return [q.pts[i - 1][0] + (q.pts[i][0] - q.pts[i - 1][0]) * t, q.pts[i - 1][1] + (q.pts[i][1] - q.pts[i - 1][1]) * t];
+  }
+  return q.pts[q.pts.length - 1];
+}
+
+/** Insert a node at arc length s on edge e (splitting it); returns the node id. */
+function split(G: Graph, eid: number, s: number): number {
+  const e = G.edges[eid];
+  if (s < 0.5) return e.a;
+  if (s > e.poly.len - 0.5) return e.b;
+  const m = addNode(G, pointAt(e.poly, s));
+  const p1 = cut(e.poly, 0, s), p2 = cut(e.poly, s, e.poly.len);
+  const frac = s / e.poly.len, extra = e.sec - e.poly.len / WALK;
+  // replace e by two edges (keep ids stable for e: becomes first half)
+  G.adj[e.b] = G.adj[e.b].filter((x) => x !== e);
+  const oldB = e.b;
+  e.b = m; e.poly = mkPoly(p1); e.sec = e.poly.len / WALK + extra * frac;
+  G.adj[m].push(e);
+  addEdge(G, m, oldB, p2, e.kind, extra * (1 - frac), { street: e.street, passage: e.passage });
+  return m;
+}
+
+export interface WalkGraph { G: Graph; passages: { pts: Pt[]; len: number; buildings: number; ok: boolean }[] }
+
+export function withPassages(B: Block, base: Graph, passages: Passage[]): WalkGraph {
+  const G: Graph = { nodes: base.nodes.map((n) => ({ ...n })), edges: base.edges.map((e) => ({ ...e })), adj: [] };
+  G.adj = G.nodes.map(() => []);
+  for (const e of G.edges) { G.adj[e.a].push(e); G.adj[e.b].push(e); }
+  const out: WalkGraph['passages'] = [];
+  const blds = buildingsNear(B);
+  passages.forEach((ps, k) => {
+    if (ps.pts.length < 2) return;
+    const a = snap(G, ps.pts[0]), b = snap(G, ps.pts[ps.pts.length - 1]);
+    if (!a || !b) { out.push({ pts: ps.pts, len: 0, buildings: 0, ok: false }); return; }
+    const na = split(G, a.e, a.s);
+    const b2 = snap(G, ps.pts[ps.pts.length - 1])!; // re-snap after the first split
+    const nb = split(G, b2.e, b2.s);
+    const pts: Pt[] = [G.nodes[na].p, ...ps.pts.slice(1, -1), G.nodes[nb].p];
+    addEdge(G, na, nb, pts, 'passage', 0, { passage: k });
+    const len = mkPoly(pts).len;
+    out.push({ pts, len, buildings: countBuildings(blds, pts), ok: true });
+  });
+  return { G, passages: out };
+}
+
+function buildingsNear(B: Block): Pt[][] {
+  return B.raw.background.buildings.map((f) => { const o: Pt[] = []; for (let i = 0; i < f.length; i += 2) o.push([f[i], f[i + 1]]); return o; });
+}
+export function inside(poly: Pt[], x: number, y: number): boolean {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) c = !c;
+  }
+  return c;
+}
+/** How many buildings a passage cuts through (a passage there means a gate or a lobby through the building). */
+export function countBuildings(blds: Pt[][], pts: Pt[]): number {
+  let n = 0;
+  for (const poly of blds) {
+    let hit = false;
+    for (let i = 1; i < pts.length && !hit; i++) {
+      for (let j = 0; j < poly.length && !hit; j++) if (segIntersect(pts[i - 1], pts[i], poly[j], poly[(j + 1) % poly.length])) hit = true;
+      const m: Pt = [(pts[i - 1][0] + pts[i][0]) / 2, (pts[i - 1][1] + pts[i][1]) / 2];
+      if (!hit && inside(poly, m[0], m[1])) hit = true;
+    }
+    if (hit) n++;
+  }
+  return n;
+}
+
+// ---------------- shortest times ----------------
+export function allPairs(G: Graph): Float64Array {
+  const N = G.nodes.length, D = new Float64Array(N * N).fill(Infinity);
+  for (let i = 0; i < N; i++) D[i * N + i] = 0;
+  for (const e of G.edges) { const k1 = e.a * N + e.b, k2 = e.b * N + e.a; if (e.sec < D[k1]) { D[k1] = e.sec; D[k2] = e.sec; } }
+  for (let k = 0; k < N; k++) for (let i = 0; i < N; i++) {
+    const dik = D[i * N + k];
+    if (dik === Infinity) continue;
+    const row = i * N, krow = k * N;
+    for (let j = 0; j < N; j++) { const v = dik + D[krow + j]; if (v < D[row + j]) D[row + j] = v; }
+  }
+  return D;
+}
+
+export function anchorTime(G: Graph, D: Float64Array, x: Anchor, y: Anchor): number {
+  const N = G.nodes.length;
+  const ex = G.edges[x.e], ey = G.edges[y.e];
+  if (x.e === y.e) return Math.abs(x.s - y.s) / WALK;
+  const fx = x.s / ex.poly.len, fy = y.s / ey.poly.len;
+  const ox: [number, number][] = [[ex.a, ex.sec * fx], [ex.b, ex.sec * (1 - fx)]];
+  const oy: [number, number][] = [[ey.a, ey.sec * fy], [ey.b, ey.sec * (1 - fy)]];
+  let best = Infinity;
+  for (const [a, ca] of ox) for (const [b, cb] of oy) best = Math.min(best, ca + D[a * N + b] + cb);
+  return best;
+}
+
+/** Map an anchor on the base graph to the graph with passages (edges were split). */
+export function reanchor(G: Graph, p: Pt): Anchor { return snap(G, p, ['sidewalk', 'lev'])!; }
+
+export interface Door { p: Pt; street: string }
+export function doors(B: Block, G: Graph): Door[] {
+  const out: Door[] = [];
+  for (const f of B.raw.background.buildings) {
+    let cx = 0, cy = 0;
+    const n = f.length / 2;
+    for (let i = 0; i < f.length; i += 2) { cx += f[i]; cy += f[i + 1]; }
+    cx /= n; cy /= n;
+    if (!inside(B.boundary, cx, cy)) continue;
+    const a = snap(G, [cx, cy], ['sidewalk', 'lev']);
+    if (a) out.push({ p: a.p, street: G.edges[a.e].street ?? '' });
+  }
+  return out;
+}
+
+export interface WalkResult {
+  crossBlock: number;   // mean minutes between entrances on opposite sides of the block
+  toBus: number;        // mean minutes from an entrance to the nearest bus stop
+  toPoi: number;        // mean minutes to Dizengoff Center and Habima
+  gainers: number;      // entrances that save at least a minute to some destination
+  perDoor: number[];    // seconds saved per entrance (vs base), for the heat dots
+  wg: WalkGraph; D: Float64Array; doorAnchors: Anchor[];
+}
+
+export function evaluate(B: Block, base: Graph, passages: Passage[], ref?: WalkResult): WalkResult {
+  const wg = withPassages(B, base, passages);
+  const G = wg.G, D = allPairs(G);
+  const ds = doors(B, base);
+  const da = ds.map((d) => reanchor(G, d.p));
+  const [lon0, lat0] = B.raw.origin, kx = Math.cos((lat0 * Math.PI) / 180) * 111320, ky = 110574;
+  const pois = B.cfg.pois.map((x) => reanchor(G, [(x.lonlat[0] - lon0) * kx, (x.lonlat[1] - lat0) * ky]));
+  const stops = B.raw.busStops.map((s) => reanchor(G, s.p));
+  const north = ds.map((d, i) => (d.street === B.cfg.streets.diz.name ? i : -1)).filter((i) => i >= 0);
+  const south = ds.map((d, i) => (d.street === B.cfg.streets.bz.name ? i : -1)).filter((i) => i >= 0);
+  const west = ds.map((d, i) => (d.street === B.cfg.streets.kg.name ? i : -1)).filter((i) => i >= 0);
+  const east = ds.map((d, i) => (d.street === B.cfg.streets.tar.name ? i : -1)).filter((i) => i >= 0);
+  let cs = 0, cn = 0;
+  for (const [P, Q] of [[north, south], [west, east]]) for (const i of P) for (const j of Q) { cs += anchorTime(G, D, da[i], da[j]); cn++; }
+  const perDoorT = da.map((a) => {
+    const bus = Math.min(...stops.map((s) => anchorTime(G, D, a, s)));
+    const poi = pois.map((p) => anchorTime(G, D, a, p));
+    return { bus, poi };
+  });
+  const toBus = perDoorT.reduce((s, x) => s + x.bus, 0) / Math.max(1, da.length);
+  const toPoi = perDoorT.reduce((s, x) => s + x.poi.reduce((a, b) => a + b, 0) / x.poi.length, 0) / Math.max(1, da.length);
+  const crossBlock = cn ? cs / cn : 0;
+  const totals = perDoorT.map((x) => x.bus + x.poi.reduce((a, b) => a + b, 0));
+  const refTotals = (ref as (WalkResult & { _totals?: number[] }) | undefined)?._totals;
+  const perDoor = refTotals ? totals.map((t, i) => Math.max(0, refTotals[i] - t)) : totals.map(() => 0);
+  // also count door-to-door gains across the block
+  let gainers = 0;
+  if (ref) {
+    for (let i = 0; i < da.length; i++) {
+      let g = perDoor[i] >= 60;
+      if (!g) for (let j = 0; j < da.length && !g; j++) if (anchorTime(ref.wg.G, ref.D, ref.doorAnchors[i], ref.doorAnchors[j]) - anchorTime(G, D, da[i], da[j]) >= 60) g = true;
+      if (g) gainers++;
+    }
+  }
+  const res = { crossBlock: crossBlock / 60, toBus: toBus / 60, toPoi: toPoi / 60, gainers, perDoor, wg, D, doorAnchors: da } as WalkResult & { _totals: number[] };
+  res._totals = totals;
+  return res;
+}
+
+/** Seconds from a point to every node (for the isochrone view). */
+export function fromPoint(G: Graph, D: Float64Array, p: Pt): Float64Array {
+  const a = snap(G, p, ['sidewalk', 'lev', 'passage'])!;
+  const N = G.nodes.length, e = G.edges[a.e], f = a.s / e.poly.len, out = new Float64Array(N);
+  for (let j = 0; j < N; j++) out[j] = Math.min(e.sec * f + D[e.a * N + j], e.sec * (1 - f) + D[e.b * N + j]);
+  return out;
+}
+
+/** Polyline of the quickest walk between two anchors (for animating walkers). */
+export function routePts(G: Graph, D: Float64Array, x: Anchor, y: Anchor): Pt[] {
+  const N = G.nodes.length, ex = G.edges[x.e], ey = G.edges[y.e];
+  if (x.e === y.e) return [x.p, y.p];
+  const fx = x.s / ex.poly.len, fy = y.s / ey.poly.len;
+  let best = Infinity, u0 = 0, t0 = 0;
+  for (const [a, ca] of [[ex.a, ex.sec * fx], [ex.b, ex.sec * (1 - fx)]] as [number, number][])
+    for (const [b, cb] of [[ey.a, ey.sec * fy], [ey.b, ey.sec * (1 - fy)]] as [number, number][]) {
+      const c = ca + D[a * N + b] + cb;
+      if (c < best) { best = c; u0 = a; t0 = b; }
+    }
+  if (!isFinite(best)) return [x.p, y.p];
+  const pts: Pt[] = [x.p, G.nodes[u0].p];
+  let u = u0, guard = 0;
+  while (u !== t0 && guard++ < 400) {
+    let next: PEdge | null = null;
+    for (const e of G.adj[u]) {
+      const v = e.a === u ? e.b : e.a;
+      if (Math.abs(e.sec + D[v * N + t0] - D[u * N + t0]) < 1e-6) { next = e; break; }
+    }
+    if (!next) break;
+    const v = next.a === u ? next.b : next.a;
+    const seg = next.a === u ? next.poly.pts : [...next.poly.pts].reverse();
+    pts.push(...seg.slice(1));
+    u = v;
+  }
+  pts.push(y.p);
+  return pts;
+}

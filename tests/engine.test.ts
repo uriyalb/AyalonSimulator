@@ -28,7 +28,6 @@ import raw from '../blocks/hissin/network.json';
 import hcfg from '../blocks/hissin/config.json';
 import { DEFAULT_DEMAND } from '../src/engine/types';
 import type { BlockConfig, RawNetwork } from '../src/engine/types';
-import { setWidth, addStrip, removeStrip } from '../src/ui/xsection';
 import { losSpace, losSignal } from '../src/analytic/hcm';
 
 describe('determinism', () => {
@@ -56,13 +55,6 @@ describe('pedestrians', () => {
     expect(losSpace(6)).toBe('A'); expect(losSpace(1)).toBe('E'); expect(losSpace(0.5)).toBe('F');
     expect(losSignal(9)).toBe('A'); expect(losSignal(60)).toBe('E'); expect(losSignal(100)).toBe('F');
   });
-});
-
-describe('cross-section editing keeps the right-of-way width', () => {
-  const xs = [{ type: 'sidewalk' as const, width: 3 }, { type: 'lane' as const, width: 3.2, dir: 'ab' as const }, { type: 'lane' as const, width: 3.2, dir: 'ba' as const }, { type: 'sidewalk' as const, width: 3 }];
-  const tot = (s: { width: number }[]) => Math.round(s.reduce((a, x) => a + x.width, 0) * 10) / 10;
-  it('widening a lane takes from the sidewalk', () => { const o = setWidth(xs, 1, 3.6); expect(tot(o)).toBe(12.4); expect(o[0].width).toBeCloseTo(2.6); });
-  it('adding and removing strips', () => { const a = addStrip(xs, 1, 'bikeLane'); expect(tot(a)).toBe(12.4); expect(a.length).toBe(5); const r = removeStrip(a, 2); expect(tot(r)).toBe(12.4); });
 });
 
 describe('routing', () => {
