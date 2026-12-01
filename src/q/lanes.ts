@@ -5,6 +5,7 @@ import { assign, specFromSettings, type Result } from '../model/assign';
 import { makePage, tabs, fmt, delta, animate, openPop, closePop, legend, stripSwatch, live, setEmpty } from '../app/page';
 import { Life } from '../ui/life';
 import { kpiHtml } from '../app/kpi';
+import { attachHistory } from '../app/state';
 import { C } from '../ui/basemap';
 import { vehicle, person, bike, COL, TOK } from '../ui/draw';
 import { renderSection } from '../ui/section';
@@ -28,8 +29,9 @@ export function mountLanes(host: HTMLElement, B: Block) {
     scen = id; set = cloneSet(TODAY); note = '';
     const sc = q.scenarios.find((s) => s.id === id);
     if (sc) for (const [st, v] of Object.entries(sc.set)) Object.assign(set[st as StreetId], v);
-    recompute();
+    recompute(); commit();
   };
+  let commit = () => {};
   function recompute() {
     base = assign(B, TODAY, specFromSettings(TODAY), { carScale });
     res = assign(B, set, specFromSettings(set), { carScale, base });
@@ -41,7 +43,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
     renderKpi(); renderBelow(); renderLegend(); resetCounter();
     if (popAt && !page.pop.hidden) showPop(sel);
   }
-  const changed = () => { scen = 'mine'; recompute(); };
+  const changed = () => { scen = 'mine'; recompute(); commit(); };
 
   function renderKpi() {
     const st = sel, f = res.streets[st], f0 = base.streets[st], name = B.cfg.streets[st].name;
@@ -165,7 +167,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
   cs.innerHTML = `תנועה <input type="range" min="0.6" max="1.4" step="0.05" value="1"><b>100%</b>`;
   const csI = cs.querySelector('input')!;
   csI.oninput = () => { cs.querySelector('b')!.textContent = `${Math.round(+csI.value * 100)}%`; };
-  csI.onchange = () => { carScale = +csI.value; life.carScale = carScale; recompute(); };
+  csI.onchange = () => { carScale = +csI.value; life.carScale = carScale; recompute(); commit(); };
   page.tools.appendChild(cs);
 
   function renderLegend() {
@@ -238,6 +240,16 @@ export function mountLanes(host: HTMLElement, B: Block) {
   ].map((x) => `<li>${x}</li>`).join('');
 
   apply('today');
+  commit = attachHistory(page, {
+    get: () => ({ scen, set, carScale }),
+    set: (s: { scen: string; set: typeof set; carScale: number }) => {
+      scen = s.scen; set = s.set; carScale = s.carScale; life.carScale = carScale; note = '';
+      csI.value = String(carScale); cs.querySelector('b')!.textContent = `${Math.round(carScale * 100)}%`;
+      recompute();
+    },
+    today: () => { carScale = 1; life.carScale = 1; csI.value = '1'; cs.querySelector('b')!.textContent = '100%'; apply('today'); },
+    isToday: () => scen === 'today' && carScale === 1 && JSON.stringify(set) === JSON.stringify(TODAY),
+  });
   life.warm(45);
   animate(page, (dt) => { life.step(dt); count(page.sim.t); }, () => {
     const m = page.map, c = m.ctx;

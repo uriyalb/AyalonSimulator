@@ -10,6 +10,7 @@ import {
 import { evalGarage, garageCfg, defaultExits, garageWalk, streetCrossWait, walkNet, pedSegs, type Garage, type GarageEval, type GarageWalk, type Ramp, type RampType } from '../model/garage';
 import { makePage, tabs, fmt, delta, animate, legend, stripSwatch, live, modeSwitch, openPop, closePop, setEmpty } from '../app/page';
 import { kpiHtml, type Kpi } from '../app/kpi';
+import { attachHistory } from '../app/state';
 import { Life } from '../ui/life';
 import { ParkLife, SPOT_LEN, BAY_W } from '../ui/parklife';
 import { C } from '../ui/basemap';
@@ -48,8 +49,9 @@ export function mountParking(host: HTMLElement, B: Block) {
     selRamp = -1; closePop(page);
     ge = evalGarage(B, garage, modes);
     paint = defaultPaint(B, modes);
-    recompute();
+    recompute(); commit();
   };
+  let commit = () => {};
   function recompute() {
     // today, without a garage
     evalGarage(B, null, TODAY_MODES);
@@ -76,7 +78,7 @@ export function mountParking(host: HTMLElement, B: Block) {
     renderKpi(); renderTools(); renderChips(); renderLegend(); setLive();
     if (selRamp >= 0 && garage?.ramps[selRamp]) showRamp(selRamp);
   }
-  const changed = () => { scen = 'mine'; recompute(); };
+  const changed = () => { scen = 'mine'; recompute(); commit(); };
 
   function renderKpi() {
     const total = res.spots + (ge.active ? garage!.spaces : 0);
@@ -111,7 +113,7 @@ export function mountParking(host: HTMLElement, B: Block) {
     o.innerHTML = `תפוסה <input type="range" min="0.85" max="0.99" step="0.01" value="${occ}"><b>${Math.round(occ * 100)}%</b>`;
     const inp = o.querySelector('input')!;
     inp.oninput = () => { o.querySelector('b')!.textContent = `${Math.round(+inp.value * 100)}%`; };
-    inp.onchange = () => { occ = +inp.value; recompute(); };
+    inp.onchange = () => { occ = +inp.value; recompute(); commit(); };
     page.tools.appendChild(o);
     const ctx = {
       dir: 'לחצו על חץ ברחוב כדי לבחור כיוון לקטע, או להפוך אותו לרחוב להולכי רגל.',
@@ -434,6 +436,16 @@ export function mountParking(host: HTMLElement, B: Block) {
   ].map((x) => `<li>${x}</li>`).join('');
 
   apply('today');
+  const round = (pt: Paint) => JSON.parse(JSON.stringify(pt, (_, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v)));
+  commit = attachHistory(page, {
+    get: () => ({ scen, modes, paint: round(paint), garage, occ }),
+    set: (s: { scen: string; modes: typeof modes; paint: Paint; garage: Garage | null; occ: number }) => {
+      scen = s.scen; modes = { ...TODAY_MODES, ...s.modes }; paint = s.paint; garage = s.garage; occ = s.occ; selRamp = -1; closePop(page);
+      recompute();
+    },
+    today: () => { occ = 0.95; apply('today'); },
+    isToday: () => scen === 'today' && occ === 0.95,
+  });
   for (let t = 0; t < 120; t += 0.25) { life.step(0.25); park.step(0.25); }
   animate(page, (dt) => {
     life.step(dt); park.step(dt); garageWalkers(dt);

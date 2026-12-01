@@ -291,3 +291,8 @@ details.method summary{cursor:pointer;font-family:Rubik,Heebo,sans-serif;font-we
 .zoom button{background:transparent;color:var(--panel-ink);width:34px;height:34px;padding:0;font-size:18px;line-height:1;border-radius:9px}
 .zoom button:hover{background:var(--field)}
 .zhint{position:absolute;inset-inline:0;top:50%;margin:auto;width:max-content;max-width:90%;transform:translateY(-50%);background:var(--panel);color:var(--panel-ink);padding:8px 14px;border-radius:12px;font-size:14px;pointer-events:none;animation:pop var(--t-fast) var(--ease-out);z-index:3}
+.histbar{display:inline-flex;gap:2px;background:var(--field);border-radius:var(--r-pill);padding:3px;margin-inline-end:4px}
+.histbar button{padding:5px 10px;font-size:13px}
+.histbar button:disabled{opacity:.35;cursor:default}
+.toast{position:fixed;inset-inline:0;bottom:20px;margin:auto;width:max-content;max-width:calc(100% - 32px);background:var(--panel);color:var(--panel-ink);padding:10px 16px;border-radius:14px;font-size:14px;z-index:60;opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity var(--t-ui) var(--ease-out),transform var(--t-ui) var(--ease-out)}
+.toast.on{opacity:1;transform:none}

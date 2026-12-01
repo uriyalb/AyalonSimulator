@@ -8,6 +8,7 @@ import type { Block } from './model/block';
 import { Stage, type QuestionId } from './ui/stage';
 import { icon, type IconName } from './ui/icons';
 import { wait, DUR } from './ui/motion';
+import { parseHash } from './app/state';
 
 const app = document.getElementById('app')!;
 applyPaper();
@@ -104,7 +105,7 @@ async function pickQuestion(id: string) {
 }
 
 async function route() {
-  const h = location.hash.replace('#', '');
+  const h = parseHash().route;
   const [bid, qid] = h.split('-');
   if (!bid || !BLOCKS.some((b) => b.id === bid)) return home();
   if (!qid || !QS[qid]) return pickQuestion(bid);

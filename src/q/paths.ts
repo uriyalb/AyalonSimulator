@@ -6,6 +6,7 @@ import { stripsFor } from '../model/block';
 import { baseGraph, evaluate, snap, routeWalk, gardenPolys, anchorTime, type Passage, type WalkResult } from '../model/walk';
 import { makePage, tabs, fmt, animate, legend, openPop, closePop, setEmpty } from '../app/page';
 import { kpiHtml } from '../app/kpi';
+import { attachHistory } from '../app/state';
 import { person, COL, TOK, walkRamp } from '../ui/draw';
 import { Life } from '../ui/life';
 import { rand } from '../ui/particles';
@@ -28,7 +29,8 @@ export function mountPaths(host: HTMLElement, B: Block) {
   let drawing: Pt[] | null = null, focus: number | null = null;
   let trips: { pts: Pt[]; t: number; label: string }[] = [];
 
-  const apply = (id: string) => { scen = id; passages = (q.scenarios.find((s) => s.id === id)?.passages ?? []).map((pts) => ({ pts })); recompute(); };
+  let commit = () => {};
+  const apply = (id: string) => { scen = id; passages = (q.scenarios.find((s) => s.id === id)?.passages ?? []).map((pts) => ({ pts })); recompute(); commit(); };
   function recompute() {
     res = passages.length ? evaluate(B, G0, passages, base) : base;
     life.setWalkGraph(res.wg.G, res.D, res.gardenAnchors);
@@ -49,7 +51,7 @@ export function mountPaths(host: HTMLElement, B: Block) {
     void sec;
     // the passages drawn so far, in the inspector (remove one at a time)
     setEmpty(page, `<h3>משעולים</h3>${passages.length ? `<ul class="ilist">${res.wg.passages.map((p, i) => `<li><button data-i="${i}"><span class="nm">משעול ${i + 1}</span><span class="tag">${fmt(p.len)} מ' · מחיקה ×</span></button></li>`).join('')}</ul>` : '<p class="insp-hint">עוד אין משעולים. לחצו "צייר משעול" וסמנו מעבר בין הבתים, או לחצו על בית כדי לראות את הדרך שלו.</p>'}`,
-      (el) => el.querySelectorAll<HTMLButtonElement>('[data-i]').forEach((b) => (b.onclick = () => { passages = passages.filter((_, k) => k !== +b.dataset.i!); scen = 'mine'; recompute(); })));
+      (el) => el.querySelectorAll<HTMLButtonElement>('[data-i]').forEach((b) => (b.onclick = () => { passages = passages.filter((_, k) => k !== +b.dataset.i!); scen = 'mine'; recompute(); commit(); })));
   }
   function renderTools() {
     page.tools.innerHTML = drawing
@@ -62,11 +64,13 @@ export function mountPaths(host: HTMLElement, B: Block) {
     on('t-draw', () => { drawing = []; focus = null; closePop(page); renderTools(); });
     on('t-done', finish);
     on('t-cancel', () => { drawing = null; renderTools(); });
-    on('t-clear', () => { passages = []; scen = 'mine'; recompute(); });
+    on('t-clear', () => { passages = []; scen = 'mine'; recompute(); commit(); });
   }
   function finish() {
-    if (drawing && drawing.length >= 2) { passages = [...passages, { pts: drawing }]; scen = 'mine'; }
+    const added = !!drawing && drawing.length >= 2;
+    if (added) { passages = [...passages, { pts: drawing!.map((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10] as Pt) }]; scen = 'mine'; }
     drawing = null; recompute();
+    if (added) commit();
   }
 
   // home click: routes to the garden and the bus, with times
@@ -119,6 +123,12 @@ export function mountPaths(host: HTMLElement, B: Block) {
   ].map((x) => `<li>${x}</li>`).join('');
 
   apply('today');
+  commit = attachHistory(page, {
+    get: () => ({ scen, passages }),
+    set: (s: { scen: string; passages: Passage[] }) => { scen = s.scen; passages = s.passages; drawing = null; recompute(); },
+    today: () => apply('today'),
+    isToday: () => scen === 'today',
+  });
   life.warm(40);
   let tt = 0;
   animate(page, (dt) => {
