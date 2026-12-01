@@ -5,7 +5,7 @@ import type { Block } from '../model/block';
 import { stripsFor } from '../model/block';
 import { baseGraph, evaluate, snap, routeWalk, gardenPolys, anchorTime, type Passage, type WalkResult } from '../model/walk';
 import { makePage, tabs, fmt, animate, legend, openPop, closePop } from '../app/page';
-import { person, COL } from '../ui/draw';
+import { person, COL, TOK, walkRamp } from '../ui/draw';
 import { Life } from '../ui/life';
 import { icon } from '../ui/icons';
 import { rand } from '../ui/particles';
@@ -37,7 +37,7 @@ export function mountPaths(host: HTMLElement, B: Block) {
     renderKpi(); renderTools();
     if (focus !== null) showHome(focus);
   }
-  const dm = (v: number, b: number) => { const x = (v - b) * 60; return Math.abs(x) < 3 ? '<span class="d0">כמו היום</span>' : `<span class="${x < 0 ? 'dg' : 'dr'}">${x < 0 ? '−' : '+'}${fmt(Math.abs(x))} שניות לעומת היום</span>`; };
+  const dm = (v: number, b: number) => { const x = (v - b) * 60; return Math.abs(x) < 3 ? '' : `<span class="dchip ${x < 0 ? 'dg' : 'dr'}">${x < 0 ? '▼' : '▲'} ${fmt(Math.abs(x))} שניות לעומת היום</span>`; };
   function renderKpi() {
     page.kpi.innerHTML = `
       <div class="good">${icon('walk')}<b>${fmt(res.toGarden, 1)}</b>דקות מהבית לגינה<small>ממוצע לכל הבתים בבלוק. ${dm(res.toGarden, base.toGarden)}</small></div>
@@ -92,10 +92,11 @@ export function mountPaths(host: HTMLElement, B: Block) {
   });
   cv.addEventListener('dblclick', () => { if (drawing) finish(); });
 
-  const dot = (col: string) => (c: CanvasRenderingContext2D, w: number, h: number) => { c.fillStyle = col; c.beginPath(); c.arc(w / 2, h / 2, h * 0.22, 0, Math.PI * 2); c.fill(); };
   legend(page, [
-    { label: 'בית: עד דקה לגינה', draw: dot('#2e9e5b') }, { label: '1-2 דקות', draw: dot('#e0a100') }, { label: 'יותר', draw: dot('#e8590c') },
-    { label: 'משעול', draw: (c, w, h) => { c.setLineDash([5, 3]); c.strokeStyle = '#e8590c'; c.lineWidth = h * 0.2; c.beginPath(); c.moveTo(2, h / 2); c.lineTo(w - 2, h / 2); c.stroke(); } },
+    { label: 'בית: דקות הליכה לגינה, 0 עד 4+', draw: (c, w, h) => { const g = c.createLinearGradient(2, 0, w - 2, 0); for (const t of [0, 0.5, 1]) g.addColorStop(t, walkRamp(t)); c.fillStyle = g; c.beginPath(); c.roundRect(2, h * 0.28, w - 4, h * 0.44, h * 0.2); c.fill(); }, hint: 'בהיר: עד דקה. כהה: 4 דקות ויותר' },
+    { label: 'חוסך דקה או יותר', draw: (c, w, h) => { c.strokeStyle = TOK.good; c.lineWidth = h * 0.12; c.beginPath(); c.arc(w / 2, h / 2, h * 0.32, 0, Math.PI * 2); c.stroke(); } },
+    { label: 'משעול', draw: (c, w, h) => { c.setLineDash([5, 3]); c.strokeStyle = TOK.ink; c.lineWidth = h * 0.2; c.beginPath(); c.moveTo(2, h / 2); c.lineTo(w - 2, h / 2); c.stroke(); } },
+    { label: 'שביל בגינה / טיילת', draw: (c, w, h) => { c.strokeStyle = '#e9dcc0'; c.lineWidth = h * 0.32; c.lineCap = 'round'; c.beginPath(); c.moveTo(4, h / 2); c.lineTo(w - 4, h / 2); c.stroke(); } },
     { label: 'הולך רגל', draw: (c, w, h) => person(c, w / 2, h / 2, h * 0.18, COL.ped) },
   ]);
   page.hover = (w) => {
@@ -135,7 +136,7 @@ export function mountPaths(host: HTMLElement, B: Block) {
     // garden
     ctx.strokeStyle = 'rgba(46,158,91,.9)'; ctx.lineWidth = 2.5 * m.dpr; for (const g of garden) { m.path(g, true); ctx.stroke(); }
     // passages
-    ctx.setLineDash([6 * m.dpr, 4 * m.dpr]); ctx.strokeStyle = '#e8590c'; ctx.lineWidth = 4 * m.dpr;
+    ctx.setLineDash([6 * m.dpr, 4 * m.dpr]); ctx.strokeStyle = TOK.ink; ctx.lineWidth = 4 * m.dpr; ctx.lineCap = 'round';
     for (const p of res.wg.passages) { m.path(p.pts); ctx.stroke(); }
     if (drawing?.length) { ctx.strokeStyle = '#111214'; m.path(drawing); ctx.stroke(); }
     ctx.setLineDash([]);
@@ -149,12 +150,12 @@ export function mountPaths(host: HTMLElement, B: Block) {
       ctx.fillText(t.label, m.X(e[0]), m.Y(e[1]) - 8 * m.dpr);
     }
     for (const r of homeRoutes) { ctx.strokeStyle = 'rgba(28,31,36,.85)'; ctx.lineWidth = 3.5 * m.dpr; m.path(r); ctx.stroke(); }
-    // homes coloured by minutes to the garden; a ring when they gained
+    // homes: small squares (people are dots) coloured by minutes to the garden; a green ring when they gained
     res.doorAnchors.forEach((a, i) => {
-      const s = res.garden[i];
-      const col = s < 60 ? '#2e9e5b' : s < 120 ? '#e0a100' : '#e8590c';
-      m.dot(a.p[0], a.p[1], (i === focus ? 5.5 : 3.6) * m.dpr, col);
-      if (base.garden[i] - s >= 30 || base.bus[i] - res.bus[i] >= 30) { ctx.strokeStyle = '#111214'; ctx.lineWidth = 1.5 * m.dpr; ctx.beginPath(); ctx.arc(m.X(a.p[0]), m.Y(a.p[1]), 6 * m.dpr, 0, Math.PI * 2); ctx.stroke(); }
+      const s = res.garden[i], r = (i === focus ? 5.5 : 3.8) * m.dpr, x = m.X(a.p[0]), y = m.Y(a.p[1]);
+      ctx.fillStyle = walkRamp(s / 240); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2 * m.dpr;
+      ctx.beginPath(); ctx.roundRect(x - r, y - r, 2 * r, 2 * r, r * 0.35); ctx.fill(); ctx.stroke();
+      if (base.garden[i] - s >= 30 || base.bus[i] - res.bus[i] >= 30) { ctx.strokeStyle = TOK.good; ctx.lineWidth = 2 * m.dpr; ctx.beginPath(); ctx.arc(x, y, r + 3 * m.dpr, 0, Math.PI * 2); ctx.stroke(); }
     });
     life.draw(m);
     life.drawSignals(m);

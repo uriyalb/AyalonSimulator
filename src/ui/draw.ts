@@ -8,6 +8,16 @@ export const COL = {
   search: '#f2a900', gaveup: '#c4271a', parked: '#9a9ca3', free: '#1e9066', garage: '#5b3cc4',
 };
 
+/** Status colours (same values as the CSS tokens --good / --bad / --park / --ink). */
+export const TOK = { good: '#1e9066', bad: '#e0321b', park: '#f2a900', ink: '#111214', mute: '#62656b', paper: '#efece6' };
+/** Walking-time ramp, one hue (pale pink -> walk pink -> deep magenta): t = 0..1. */
+export function walkRamp(t: number): string {
+  const u = Math.max(0, Math.min(1, t));
+  const stops: [number, number, number][] = [[250, 196, 214], [252, 102, 144], [146, 22, 86]];
+  const k = u < 0.5 ? u / 0.5 : (u - 0.5) / 0.5, [a, b] = u < 0.5 ? [stops[0], stops[1]] : [stops[1], stops[2]];
+  return `rgb(${Math.round(a[0] + (b[0] - a[0]) * k)},${Math.round(a[1] + (b[1] - a[1]) * k)},${Math.round(a[2] + (b[2] - a[2]) * k)})`;
+}
+
 function rrect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   r = Math.max(0, Math.min(r, w / 2, h / 2));
   c.beginPath();

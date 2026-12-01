@@ -168,9 +168,11 @@ export class BaseMap {
       ctx.globalAlpha = on ? 1 : 0.75;
       ctx.fillStyle = L.color; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * this.dpr; ctx.stroke();
-      ctx.fillStyle = '#fff'; ctx.font = `700 ${Math.round(9 * this.dpr)}px Heebo, Arial`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText('R', x, y + 0.5 * this.dpr);
-      ctx.textBaseline = 'alphabetic'; ctx.font = `700 ${Math.round(12 * this.dpr)}px Heebo, Arial`;
+      // the rail mode icon's glyph: a tram front
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.roundRect(x - r * 0.38, y - r * 0.55, r * 0.76, r * 0.95, r * 0.18); ctx.fill();
+      ctx.fillStyle = L.color; ctx.fillRect(x - r * 0.26, y - r * 0.4, r * 0.52, r * 0.3);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4 * this.dpr; ctx.beginPath(); ctx.moveTo(x - r * 0.3, y + r * 0.45); ctx.lineTo(x - r * 0.45, y + r * 0.7); ctx.moveTo(x + r * 0.3, y + r * 0.45); ctx.lineTo(x + r * 0.45, y + r * 0.7); ctx.stroke();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.font = `700 ${Math.round(12 * this.dpr)}px Rubik, Heebo, Arial`;
       const label = `תחנת ${L.station.name}${on ? '' : ' (מתוכננת)'}`;
       ctx.lineWidth = 3 * this.dpr; ctx.strokeStyle = C.land; ctx.strokeText(label, x, y - r - 5 * this.dpr);
       ctx.fillStyle = L.color; ctx.fillText(label, x, y - r - 5 * this.dpr);

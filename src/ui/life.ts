@@ -7,7 +7,7 @@ import { stripOffsets, isGarage } from '../model/block';
 import type { Result, Arc } from '../model/assign';
 import { baseGraph, allPairs, doors, routeWalk, reanchor, snap, type Anchor, type Graph } from '../model/walk';
 import { Traffic, Walkers, Riders, rand, poissonDue, type Leg, type Veh } from './particles';
-import { person, COL } from './draw';
+import { person, COL, TOK } from './draw';
 import type { BaseMap } from './basemap';
 
 /** Half the carriageway at a junction: lane legs stop this far from the node. */
@@ -297,7 +297,7 @@ export class Life {
     for (const l of this.legs.values()) {
       if (!l.red) continue;
       const q = at(l.poly, l.poly.len), z = 1.5;
-      c.strokeStyle = l.red(t) ? '#d93a2b' : '#2e9e5b'; c.lineWidth = Math.max(2, 0.55 * m.scale); c.lineCap = 'round';
+      c.strokeStyle = l.red(t) ? TOK.bad : TOK.good; c.lineWidth = Math.max(2, 0.55 * m.scale); c.lineCap = 'round';
       c.beginPath(); c.moveTo(m.X(q.x - q.dy * z), m.Y(q.y + q.dx * z)); c.lineTo(m.X(q.x + q.dy * z), m.Y(q.y - q.dx * z)); c.stroke();
     }
   }

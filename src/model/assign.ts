@@ -199,6 +199,8 @@ export interface StreetFlows {
 // people per hour a strip can move (comparable to NACTO's 'people per lane' figures): a bus lane at
 // 80 buses/h x 60, a bike lane at 2,000 per direction, a sidewalk at HCM's LOS C flow (33 ped/min/m)
 export const CAP = { busLane: 80 * 60, bikeLane: 2000, walkPerMetreMin: 33 };
+/** people one bus can carry (seated and standing, comfortable) */
+const BUS_SEATS = 60;
 
 export interface Result {
   flow: Map<Arc, number>; appr: Map<Arc, Approach>; speed: Map<Arc, number>; net: Net;
@@ -348,10 +350,14 @@ export function assign(B: Block, set: Record<StreetId, StreetSet>, spec: SpecFn,
       let capV = lanes > 0 ? lanes * A.satFlow * 0.85 * widthFactor(laneWidth(c, s, d)) : 0;
       for (const a of arcs) { const ap = appr.get(a); if (ap?.signal && ap.c > 0) capV = Math.min(capV, ap.c); }
       const actV = Math.max(0, ...arcs.map((a) => flow.get(a) ?? 0));
-      const lineRiders = lines.filter((l) => l.ok && l.arcs.some((a) => segs.includes(a.seg) && a.dir === d)).reduce((t, l) => t + buses.find((b) => b.name === l.ln.name)!.riders, 0);
+      const here = lines.filter((l) => l.ok && l.arcs.some((a) => segs.includes(a.seg) && a.dir === d));
+      const lineRiders = here.reduce((t, l) => t + buses.find((b) => b.name === l.ln.name)!.riders, 0);
+      // buses in a general lane take road space (2 car equivalents each) and bring their seats
+      const busesMixed = busLane ? 0 : here.reduce((t, l) => t + l.ln.perHour, 0);
+      const carCapV = Math.max(0, capV - 2 * busesMixed);
       dir[d] = {
-        car: { cap: capV * A.carOcc, act: actV * A.carOcc },
-        bus: { cap: busLane ? CAP.busLane : 0, act: lineRiders },
+        car: { cap: carCapV * A.carOcc, act: actV * A.carOcc },
+        bus: { cap: busLane ? CAP.busLane : busesMixed * BUS_SEATS, act: lineRiders },
         bike: { cap: s.bike ? CAP.bikeLane : 0, act: bikesTot / 2 },
         lrt: lrt[st] ? { cap: lrt[st].cap, act: lrt[st].riders[d] } : { cap: 0, act: 0 },
         lanes, busLane,

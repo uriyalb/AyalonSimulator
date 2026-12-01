@@ -48,7 +48,8 @@ export function makePage(host: HTMLElement, B: Block, q: { title: string; intro:
   const map = new BaseMap(cv, B, stripsOf);
   // zoom to the block and its streets (the arms beyond only lead in)
   const focusPts = B.segs.filter((s) => s.street !== 'arm').flatMap((s) => s.poly.pts);
-  const fit = () => { if (!cv.isConnected) return; const w = cv.parentElement!.clientWidth; cv.style.height = `${Math.round(Math.min(w * 0.8, 660))}px`; map.focus(focusPts, 22); };
+  // phones get a tall map (62% of the screen); wider screens a 5:4 map up to 660 px
+  const fit = () => { if (!cv.isConnected) return; const w = cv.parentElement!.clientWidth; const h = w < 720 ? Math.max(w * 0.9, window.innerHeight * 0.62) : Math.min(w * 0.8, 660); cv.style.height = `${Math.round(h)}px`; map.focus(focusPts, 22); };
   fit();
   window.addEventListener('resize', fit);
   const page: Page = {
@@ -67,8 +68,22 @@ export function makePage(host: HTMLElement, B: Block, q: { title: string; intro:
     const W = page.wrap.clientWidth, w = tip.offsetWidth;
     tip.style.left = `${Math.max(4, Math.min(W - w - 4, px + 14))}px`; tip.style.top = `${Math.max(4, py - tip.offsetHeight - 10)}px`;
   });
-  cv.addEventListener('pointerleave', () => { tip.hidden = true; });
-  cv.addEventListener('pointerdown', () => { tip.hidden = true; });
+  cv.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') tip.hidden = true; });
+  // touch has no hover: a tap that does not drag shows the same explanation for a few seconds
+  let down: { x: number; y: number } | null = null, tipTimer = 0;
+  cv.addEventListener('pointerdown', (e) => { tip.hidden = true; down = { x: e.clientX, y: e.clientY }; });
+  cv.addEventListener('pointerup', (e) => {
+    if (e.pointerType !== 'touch' || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8 || !page.hover) return;
+    const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+    setTimeout(() => {
+      const h = page.hover?.(map.toWorld(px, py), px, py);
+      if (!h) return;
+      tip.innerHTML = h.html; tip.hidden = false;
+      const W = page.wrap.clientWidth, w = tip.offsetWidth;
+      tip.style.left = `${Math.max(4, Math.min(W - w - 4, px - w / 2))}px`; tip.style.top = `${Math.max(4, py - tip.offsetHeight - 16)}px`;
+      clearTimeout(tipTimer); tipTimer = window.setTimeout(() => { tip.hidden = true; }, 2800);
+    }, 30);
+  });
   return page;
 }
 
@@ -164,10 +179,11 @@ export function modeSwitch(el: HTMLElement, items: { id: string; label: string; 
 }
 
 export const fmt = (x: number, d = 0) => x.toLocaleString('he-IL', { maximumFractionDigits: d, minimumFractionDigits: d });
+/** A change from today as a small chip (▲/▼ by direction, green/red by whether it is better); nothing when equal. */
 export function delta(v: number, base: number, goodUp: boolean, unit = '', d = 0): string {
   const x = v - base;
-  if (Math.abs(x) < (d ? 0.05 : 0.5) || Math.abs(x) < Math.abs(base) * 0.005) return '<span class="d0">כמו היום</span>';
+  if (Math.abs(x) < (d ? 0.05 : 0.5) || Math.abs(x) < Math.abs(base) * 0.005) return '';
   const good = goodUp ? x > 0 : x < 0;
-  return `<span class="${good ? 'dg' : 'dr'}">${x > 0 ? '+' : '−'}${fmt(Math.abs(x), d)}${unit} לעומת היום</span>`;
+  return `<span class="dchip ${good ? 'dg' : 'dr'}">${x > 0 ? '▲' : '▼'} ${fmt(Math.abs(x), d)}${unit} לעומת היום</span>`;
 }
 export function los(l: string) { return `<span class="los los-${l}">${l}</span>`; }

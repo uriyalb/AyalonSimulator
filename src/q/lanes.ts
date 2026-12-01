@@ -6,7 +6,7 @@ import { makePage, tabs, fmt, delta, animate, openPop, closePop, legend, stripSw
 import { Life } from '../ui/life';
 import { icon } from '../ui/icons';
 import { C } from '../ui/basemap';
-import { vehicle, person, bike, COL } from '../ui/draw';
+import { vehicle, person, bike, COL, TOK } from '../ui/draw';
 import { renderSection } from '../ui/section';
 import { at, type At } from '../engine/geom';
 import type { LivePanel } from '../ui/livepanel';
@@ -149,7 +149,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
     const f = res.streets[seg.street];
     return { html: `<b>${B.cfg.streets[seg.street].name}</b>: ${fmt(f.road.act)} אנשים בשעה בכביש, ${fmt(f.walk.act)} על המדרכות. לחצו לשינוי.`, cursor: 'pointer' };
   };
-  page.ctx.textContent = 'לחצו על רחוב במפה (או על אחד הכפתורים מתחת) כדי לשנות את הנתיבים שלו. הקו הכחול על הרחוב סופר את מי שעובר בו.';
+  page.ctx.textContent = 'לחצו על רחוב במפה (או על אחד הכפתורים מתחת) כדי לשנות את הנתיבים שלו. הקו המקווקו על הרחוב סופר את מי שעובר בו.';
   const cs = document.createElement('label');
   cs.className = 'mini car'; cs.title = 'כמות התנועה שנכנסת לאזור, ביחס להנחה של שעת השיא';
   cs.innerHTML = `תנועה <input type="range" min="0.6" max="1.4" step="0.05" value="1"><b>100%</b>`;
@@ -170,7 +170,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
       { label: 'שביל אופניים', draw: stripSwatch(C.bike) },
       ...(LRT_ST ? [{ label: lrtOn ? 'מסילה ורציף' : 'תחנה מתוכננת', draw: lrtOn ? stripSwatch(C.lrt) : (c: CanvasRenderingContext2D, w: number, h: number) => { c.fillStyle = COL.tram; c.beginPath(); c.arc(w / 2, h / 2, h * 0.32, 0, Math.PI * 2); c.fill(); } }] : []),
       { label: 'עצים', draw: stripSwatch(C.planting) },
-      { label: 'רמזור', draw: (c, w, h) => { c.fillStyle = '#d93a2b'; c.fillRect(w * 0.3, h * 0.2, w * 0.12, h * 0.6); c.fillStyle = '#2e9e5b'; c.fillRect(w * 0.58, h * 0.2, w * 0.12, h * 0.6); } },
+      { label: 'רמזור', draw: (c, w, h) => { c.fillStyle = TOK.bad; c.fillRect(w * 0.3, h * 0.2, w * 0.12, h * 0.6); c.fillStyle = TOK.good; c.fillRect(w * 0.58, h * 0.2, w * 0.12, h * 0.6); } },
     ]);
   }
 
@@ -184,13 +184,14 @@ export function mountLanes(host: HTMLElement, B: Block) {
     line = { p: at(seg.poly, seg.len / 2), half: ss.reduce((a, x) => a + x.width, 0) / 2 };
     counted = []; startT = page.sim.t || 1e-6;
     const lrtOn = !!set[sel].lrt;
+    const f = res.streets[sel], L = LRT_ST ? res.lrt[LRT_ST] : undefined;
     panel = live(page, [
-      { key: 'car', label: 'מכוניות בשעה', color: COL.car[0], plot: true },
-      { key: 'bus', label: 'אוטובוסים בשעה', color: COL.bus },
-      ...(lrtOn ? [{ key: 'tram', label: 'רכבות בשעה', color: COL.tram }] : []),
-      { key: 'bike', label: 'אופניים בשעה', color: COL.bike, plot: true },
-      { key: 'queue', label: 'עומדים בתור עכשיו', color: '#e0a100', plot: true },
-    ], `נספרים על הקו הכחול ב${B.cfg.streets[sel].name}, ומוכפלים לשעה. במודל: ${fmt(res.streets[sel].cars)} מכוניות ו-${fmt(res.streets[sel].bikes)} אופניים בשעה. בהתחלה המספרים קופצים, ואחרי כמה דקות במפה הם מתייצבים.`);
+      { key: 'car', label: 'מכוניות בשעה', color: COL.car[0], plot: true, warm: true, ref: f.cars },
+      { key: 'bus', label: 'אוטובוסים בשעה', color: COL.bus, warm: true, ref: f.buses },
+      ...(lrtOn && L ? [{ key: 'tram', label: 'רכבות בשעה', color: COL.tram, warm: true, ref: L.perHour * 2 }] : []),
+      { key: 'bike', label: 'אופניים בשעה', color: COL.bike, plot: true, warm: true, ref: f.bikes },
+      { key: 'queue', label: 'עומדים בתור עכשיו', color: TOK.park },
+    ], `נספרים על הקו המקווקו ב${B.cfg.streets[sel].name} ומוכפלים לשעה. הקו המקווקו בגרף הוא הערך במודל.`);
   }
   function count(simT: number) {
     if (!line) return;

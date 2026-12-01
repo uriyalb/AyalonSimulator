@@ -49,7 +49,7 @@ export function renderSection(el: HTMLElement, c: StreetCfg, s: StreetSet, f: St
   const plat = o.platform ? platformW(c, s) : 0;
   const ss = strips(c, s, plat);
   const B = 1.4; // building depth drawn at each side, metres
-  const VW = 940, k = VW / (c.row + 2 * B), H = 236, GROUND = 150, ROAD = GROUND + 4;
+  const VW = 940, k = VW / (c.row + 2 * B), H = 256, GROUND = 166, ROAD = GROUND + 4;
   const X = (m: number) => (m + B) * k;
   const car = carriage(c, s);
   // index in ss of each carriage strip (ss = sidewalk, [planting], carriage(+platform), [planting], sidewalk)
@@ -60,7 +60,8 @@ export function renderSection(el: HTMLElement, c: StreetCfg, s: StreetSet, f: St
   const label = (st: Strip, i: number): [number, number] | null => {
     if (!f) return null;
     if (st.kind === 'sidewalk') return [f.walk.cap / 2, f.walk.act / 2];
-    if (st.kind === 'lane' && st.dir && st.dir !== 'both') { const d = f.dir[st.dir], n = Math.max(1, d.lanes); return [d.car.cap / n, (d.car.act + (d.busLane ? 0 : d.bus.act)) / n]; }
+    // a lane without a bus lane beside it carries the buses too: their seats count in its capacity
+    if (st.kind === 'lane' && st.dir && st.dir !== 'both') { const d = f.dir[st.dir], n = Math.max(1, d.lanes), mixed = !d.busLane; return [(d.car.cap + (mixed ? d.bus.cap : 0)) / n, (d.car.act + (mixed ? d.bus.act : 0)) / n]; }
     if (st.kind === 'bus' && st.dir && st.dir !== 'both') { const d = f.dir[st.dir]; return [d.bus.cap, d.bus.act]; }
     if (st.kind === 'bike') return [f.dir.fwd.bike.cap + f.dir.back.bike.cap, f.dir.fwd.bike.act + f.dir.back.bike.act];
     if (st.kind === 'lrt' && st.dir && st.dir !== 'both') return [f.dir[st.dir].lrt.cap, f.dir[st.dir].lrt.act];
@@ -79,7 +80,7 @@ export function renderSection(el: HTMLElement, c: StreetCfg, s: StreetSet, f: St
       <rect x="${x0}" y="${top}" width="${Math.max(1, w - 0.5)}" height="${H - 66 - top}" fill="${(C as Record<string, string>)[st.kind]}"/>
       ${raised ? `<rect x="${x0}" y="${top}" width="${w}" height="3" fill="rgba(0,0,0,.12)"/>` : ''}
       ${figure(st, cx, top, k, c)}
-      <text x="${cx}" y="14" class="xs-lbl" text-anchor="middle">${w > 36 ? NAMES[st.kind] + (st.dir && st.dir !== 'both' ? (st.dir === 'fwd' ? ' ↑' : ' ↓') : '') : ''}</text>
+      ${w > 36 ? labelPill(cx, NAMES[st.kind] + (st.dir && st.dir !== 'both' ? (st.dir === 'fwd' ? ' ↑' : ' ↓') : '')) : ''}
       <rect x="${x0}" y="20" width="${w}" height="${H - 86}" fill="transparent"/></g>`);
     // dimensions
     parts.push(`<line x1="${x0}" x2="${x0}" y1="${H - 62}" y2="${H - 52}" stroke="var(--mute)"/>`);
@@ -87,16 +88,25 @@ export function renderSection(el: HTMLElement, c: StreetCfg, s: StreetSet, f: St
     const lb = label(st, i);
     if (lb && w > 30) parts.push(`<text x="${cx}" y="${H - 30}" class="xs-cap" text-anchor="middle">${fmtN(lb[0])}</text><text x="${cx}" y="${H - 12}" class="xs-act" text-anchor="middle">${fmtN(lb[1])}</text>`);
     // width handle on the outer edge of a resizable strip
-    if (movable && LIMITS[st.kind]) handles.push(`<g class="xs-h" data-h="${ci}"><rect x="${x0 + w - 8}" y="${ROAD - 40}" width="16" height="60" fill="transparent"/><rect x="${x0 + w - 2.5}" y="${ROAD - 30}" width="5" height="40" rx="2.5" fill="var(--accent)" stroke="#fff"/></g>`);
+    // a grip on the outer edge of a resizable strip (shown on hover, always on touch screens)
+    if (movable && LIMITS[st.kind]) handles.push(`<g class="xs-h" data-h="${ci}"><title>גררו לשינוי הרוחב</title><rect x="${x0 + w - 10}" y="${ROAD - 44}" width="20" height="64" fill="transparent"/><g class="grip"><rect x="${x0 + w - 6}" y="${ROAD - 34}" width="12" height="34" rx="6" fill="var(--card)" stroke="var(--ink)" stroke-width="1.5"/><path d="M${x0 + w - 1.8} ${ROAD - 25}v16M${x0 + w + 1.8} ${ROAD - 25}v16" stroke="var(--ink)" stroke-width="1.4" stroke-linecap="round"/></g></g>`);
   });
   parts.push(`<line x1="${X(c.row)}" x2="${X(c.row)}" y1="${H - 62}" y2="${H - 52}" stroke="var(--mute)"/><line x1="${X(0)}" x2="${X(c.row)}" y1="${H - 57}" y2="${H - 57}" stroke="var(--mute)"/>`);
   parts.push(...handles);
-  // scale bar
-  parts.push(`<g transform="translate(${X(-B) + 4},4)"><rect width="${5 * k}" height="3" fill="var(--ink)"/><text x="${5 * k + 4}" y="6" class="xs-w">5 מ'</text></g>`);
   el.innerHTML = `<div class="xs-wrap"><svg class="xs-svg big" viewBox="0 0 ${VW} ${H}" direction="ltr">${parts.join('')}<rect class="xs-ghost" x="0" y="20" width="0" height="${H - 86}" hidden/><line class="xs-drop" x1="0" x2="0" y1="18" y2="${H - 64}" hidden/></svg></div>
-    <div class="xs-foot"><span>${c.row.toFixed(1)} מ' בין הבניינים · מדרכה ${Math.max(0, sidewalk(c, s) - plat / 2).toFixed(1)} מ' בכל צד${plat ? ' ליד התחנה' : ''} · ↑ ${c.fwd}, ↓ ${c.back}</span>
+    <div class="xs-foot"><span class="xs-scale"><i></i>5 מ'</span><span>${c.row.toFixed(1)} מ' בין הבניינים · מדרכה ${Math.max(0, sidewalk(c, s) - plat / 2).toFixed(1)} מ' בכל צד${plat ? ' ליד התחנה' : ''} · ↑ ${c.fwd}, ↓ ${c.back}</span>
     ${f ? '<span class="xs-key"><span class="c">קיבולת</span> / <span class="a">בפועל</span> (אנשים בשעה)</span>' : ''}<span class="xs-msg warn"></span></div>`;
+  // the scale bar matches the drawing's real size on screen
+  const sv = el.querySelector('svg')!, bar = el.querySelector<HTMLElement>('.xs-scale i')!;
+  const sizeBar = () => { const r = sv.getBoundingClientRect(); if (r.width) bar.style.width = `${(5 * k * r.width) / VW}px`; };
+  requestAnimationFrame(sizeBar);
   wire(el, c, s, car, k, o, carIdx);
+}
+
+/** A strip's name on a small paper pill above the drawing (so crowns and vehicles never cover it). */
+function labelPill(cx: number, text: string): string {
+  const w = text.length * 6.4 + 14;
+  return `<g class="xs-name"><rect x="${cx - w / 2}" y="2" width="${w}" height="18" rx="9" fill="var(--card)"/><text x="${cx}" y="15" class="xs-lbl" text-anchor="middle">${text}</text></g>`;
 }
 
 /** A small drawing of what uses the strip, seen along the street. */
@@ -109,7 +119,7 @@ function figure(st: Strip, cx: number, top: number, k: number, c: StreetCfg): st
       <circle cx="${x + 0.35 * k}" cy="${top - 0.45 * k}" r="${0.14 * k}" fill="${away ? '#d93a2b' : '#ffd34d'}"/><circle cx="${x + (w - 0.35) * k}" cy="${top - 0.45 * k}" r="${0.14 * k}" fill="${away ? '#d93a2b' : '#ffd34d'}"/>`;
   };
   const man = (x: number, col = '#4b5563', h = 1.7) => `<g fill="${col}"><circle cx="${x}" cy="${top - h * k + 0.13 * k}" r="${0.13 * k}"/><rect x="${x - 0.18 * k}" y="${top - h * k + 0.3 * k}" width="${0.36 * k}" height="${(h - 0.3) * k}" rx="${0.12 * k}"/></g>`;
-  const tree = (x: number, s = 1) => `<rect x="${x - 0.12 * k}" y="${top - 3 * k * s}" width="${0.24 * k}" height="${3 * k * s}" fill="#7a5b3a"/><circle cx="${x}" cy="${top - 3.6 * k * s}" r="${1.5 * k * s}" fill="#7fb069" opacity=".9"/>`;
+  const tree = (x: number, s = 1) => { const h = Math.min(3 * k * s, 78), r = Math.min(1.5 * k * s, 34); return `<rect x="${x - 0.12 * k}" y="${top - h}" width="${0.24 * k}" height="${h}" fill="#8a6a48"/><circle cx="${x}" cy="${top - h - r * 0.35}" r="${r}" fill="#8fbf74" opacity=".9"/>`; };
   switch (st.kind) {
     case 'lane': return veh(1.8, 1.45, COL.car[2]);
     case 'bus': return veh(2.55, 3.0, COL.bus) + `<text x="${cx}" y="${top - 1.1 * k}" class="xs-in" text-anchor="middle">אוטובוס</text>`;
@@ -121,7 +131,7 @@ function figure(st: Strip, cx: number, top: number, k: number, c: StreetCfg): st
     case 'median': return st.width > 3 ? tree(cx, 1.15) : '';
     case 'sidewalk': {
       const n = st.width > 3.5 ? 2 : st.width > 1.6 ? 1 : 0;
-      return Array.from({ length: n }, (_, i) => man(cx + (i - (n - 1) / 2) * 1.1 * k, i ? '#6b7280' : '#3559c7')).join('');
+      return Array.from({ length: n }, (_, i) => man(cx + (i - (n - 1) / 2) * 1.1 * k, i ? '#8a8d93' : COL.ped)).join('');
     }
     default: return '';
   }

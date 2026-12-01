@@ -13,7 +13,7 @@ import { Life } from '../ui/life';
 import { icon } from '../ui/icons';
 import { ParkLife, SPOT_LEN, BAY_W } from '../ui/parklife';
 import { C } from '../ui/basemap';
-import { vehicle, bay, stairs, person, COL } from '../ui/draw';
+import { vehicle, bay, stairs, person, COL, TOK } from '../ui/draw';
 import { snap, routeWalk } from '../model/walk';
 
 interface Scenario { id: string; name: string; desc: string; modes: Record<PointId, Mode>; garage?: Garage }
@@ -435,7 +435,7 @@ export function mountParking(host: HTMLElement, B: Block) {
         for (const side of ['L', 'R'] as Side[]) { if (r && r.side !== side) continue; m.path(kerbLine(seg, side).pts); ctx.stroke(); }
       }
       ctx.setLineDash([]);
-      if (drag) { const l = kerbLine(drag.seg, drag.side), a = Math.min(drag.s0, drag.s1), b = Math.max(drag.s0, drag.s1); ctx.strokeStyle = drag.erase ? '#d93a2b' : '#2e9e5b'; ctx.lineWidth = 6 * m.dpr; const p0 = at(l, a), p1 = at(l, b); ctx.beginPath(); ctx.moveTo(m.X(p0.x), m.Y(p0.y)); ctx.lineTo(m.X(p1.x), m.Y(p1.y)); ctx.stroke(); }
+      if (drag) { const l = kerbLine(drag.seg, drag.side), a = Math.min(drag.s0, drag.s1), b = Math.max(drag.s0, drag.s1); ctx.strokeStyle = drag.erase ? TOK.bad : TOK.good; ctx.lineWidth = 6 * m.dpr; const p0 = at(l, a), p1 = at(l, b); ctx.beginPath(); ctx.moveTo(m.X(p0.x), m.Y(p0.y)); ctx.lineTo(m.X(p1.x), m.Y(p1.y)); ctx.stroke(); }
     }
     if (tool === 'garage') {
       ctx.setLineDash([6 * m.dpr, 4 * m.dpr]); ctx.strokeStyle = 'rgba(91,60,196,.6)'; ctx.lineWidth = 2.5 * m.dpr;
@@ -463,7 +463,7 @@ export function mountParking(host: HTMLElement, B: Block) {
   function dirPill(id: PointId, active: boolean) {
     const m = page.map, c = m.ctx, p = mid(id), x = m.X(p[0]), y = m.Y(p[1]);
     const seg = segsOf(B, id)[0], md = effMode(B, seg, modes[id]), q2 = at(seg.poly, seg.len * (segsOf(B, id).length > 1 ? 0.75 : 0.5));
-    const ang = Math.atan2(-q2.dy, q2.dx) + (md === 'back' ? Math.PI : 0), r = 11 * m.dpr;
+    const ang = Math.atan2(-q2.dy, q2.dx) + (md === 'back' ? Math.PI : 0), r = Math.max(8, Math.min(12, m.scale / m.dpr * 3.2)) * m.dpr; // scales with the map, 8 to 12 px
     c.globalAlpha = active ? 1 : 0.7;
     // a solid disc like the mode icons: ink for car directions, pink for a pedestrian street
     c.fillStyle = md === 'none' ? COL.ped : '#111214';
