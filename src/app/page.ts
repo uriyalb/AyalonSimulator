@@ -9,7 +9,11 @@ import { swatch } from '../ui/draw';
 export interface Hover { html: string; cursor?: string }
 export interface Page {
   root: HTMLElement; map: BaseMap; tabs: HTMLElement; what: HTMLElement; kpi: HTMLElement; below: HTMLElement;
-  tools: HTMLElement; ctx: HTMLElement; legend: HTMLElement; pop: HTMLElement; method: HTMLElement; wrap: HTMLElement;
+  tools: HTMLElement; ctx: HTMLElement; legend: HTMLElement; method: HTMLElement; wrap: HTMLElement;
+  /** the inspector's editor body (what openPop fills); hidden when nothing is selected */
+  pop: HTMLElement;
+  /** the inspector, and its content when nothing is selected */
+  insp: HTMLElement; empty: HTMLElement; side: HTMLElement;
   liveEl: HTMLElement;
   /** playback: simulated seconds since 08:00, speed factor, paused */
   sim: { t: number; speed: number; paused: boolean };
@@ -21,41 +25,57 @@ export interface Page {
 
 const SPEEDS = [1, 2, 4, 8, 16];
 
-export function makePage(host: HTMLElement, B: Block, q: { title: string; intro: string }, stripsOf: StripsOf): Page {
-  host.classList.add('enter');
+export function makePage(host: HTMLElement, B: Block, q: { title: string; intro: string; doThis?: string }, stripsOf: StripsOf): Page {
+  host.classList.add('enter', 'qpage');
   host.innerHTML = `
-    <a class="back" href="#">→ כל השאלות</a>
-    <h1>${q.title}</h1>
-    <p class="lead">${q.intro}</p>
-    <div class="tabs" id="tabs"></div>
-    <p class="what" id="what"></p>
-    <section class="mapcard">
-      <div class="mapbar"><div class="mb-tools" id="tools"></div><div class="mb-play" id="play"></div></div>
-      <p class="ctx" id="ctx"></p>
-      <div class="mapwrap" id="wrap">
-        <canvas id="map"></canvas>
-        <div class="tip" id="tip" hidden></div>
-        <div class="pop" id="pop" hidden></div>
-      </div>
-      <div class="legend2" id="legend"></div>
-    </section>
-    <div id="live"></div>
-    <div class="kpi" id="kpi"></div>
+    <header class="qhead">
+      <a class="back" href="#">→ כל השאלות</a>
+      <h1>${q.title}</h1>
+      ${q.doThis ? `<p class="dothis">${q.doThis}</p>` : `<p class="lead">${q.intro}</p>`}
+      <div class="tabs" id="tabs" role="tablist" aria-label="תרחישים"></div>
+      <p class="what" id="what"></p>
+    </header>
+    <div class="qgrid">
+      <section class="mapcard">
+        <div class="mapbar"><div class="mb-tools" id="tools"></div><div class="mb-play" id="play"></div></div>
+        <p class="ctx" id="ctx" aria-live="polite"></p>
+        <div class="mapwrap" id="wrap">
+          <canvas id="map" aria-label="מפת הבלוק" role="img"></canvas>
+          <div class="tip" id="tip" hidden></div>
+        </div>
+        <div class="legend2" id="legend"></div>
+      </section>
+      <aside class="side" id="side">
+        <div class="kpi" id="kpi" aria-live="polite"></div>
+        <section class="insp" id="insp" aria-label="עריכה">
+          <div class="insp-empty" id="empty"></div>
+          <div class="insp-body" id="pop" hidden></div>
+        </section>
+        <div id="live"></div>
+      </aside>
+    </div>
     <div id="below"></div>
-    <details class="method"><summary>איך זה מחושב</summary><ul class="note" id="method"></ul></details>`;
+    <details class="method"><summary>איך זה מחושב</summary>${q.doThis ? `<p class="lead">${q.intro}</p>` : ''}<ul class="note" id="method"></ul></details>`;
   const $ = (id: string) => host.querySelector<HTMLElement>('#' + id)!;
   const cv = host.querySelector<HTMLCanvasElement>('#map')!;
   const map = new BaseMap(cv, B, stripsOf);
   // zoom to the block and its streets (the arms beyond only lead in)
   const focusPts = B.segs.filter((s) => s.street !== 'arm').flatMap((s) => s.poly.pts);
-  // phones get a tall map (62% of the screen); wider screens a 5:4 map up to 660 px
-  const fit = () => { if (!cv.isConnected) return; const w = cv.parentElement!.clientWidth; const h = w < 720 ? Math.max(w * 0.9, window.innerHeight * 0.62) : Math.min(w * 0.8, 660); cv.style.height = `${Math.round(h)}px`; map.focus(focusPts, 22); };
+  // phones get a tall map (62% of the screen); wider screens fill the screen's height beside the side panel
+  const fit = () => {
+    if (!cv.isConnected) return;
+    const w = cv.parentElement!.clientWidth, vh = window.innerHeight;
+    const h = window.innerWidth < 720 ? Math.max(w * 0.9, vh * 0.62) : Math.max(420, Math.min(w * 0.85, vh - 150, 760));
+    cv.style.height = `${Math.round(h)}px`; map.focus(focusPts, 22);
+  };
   fit();
   window.addEventListener('resize', fit);
   const page: Page = {
     root: host, map, tabs: $('tabs'), what: $('what'), kpi: $('kpi'), below: $('below'), tools: $('tools'), ctx: $('ctx'), legend: $('legend'),
-    pop: $('pop'), method: $('method'), wrap: $('wrap'), liveEl: $('live'), sim: { t: 0, speed: 2, paused: false }, hover: null, dragging: false,
+    pop: $('pop'), insp: $('insp'), empty: $('empty'), side: $('side'),
+    method: $('method'), wrap: $('wrap'), liveEl: $('live'), sim: { t: 0, speed: 2, paused: false }, hover: null, dragging: false,
   };
+  setEmpty(page, '<p class="insp-hint">לחצו על משהו במפה כדי לשנות אותו.</p>');
   playback(page, $('play'));
   // hover tooltip
   const tip = $('tip');
@@ -144,24 +164,30 @@ export const stripSwatch = (col: string, stroke = 'rgba(0,0,0,.12)') => (c: Canv
 
 export function live(p: Page, series: Series[], note = ''): LivePanel { return new LivePanel(p.liveEl, series, 'על המפה עכשיו', note); }
 
-/** Open the floating panel next to a point on the map (a bottom sheet on phones). */
-export function openPop(p: Page, px: number, py: number, html: string) {
-  const pop = p.pop;
-  pop.innerHTML = `<button class="x" aria-label="סגור">×</button>${html}`;
-  pop.hidden = false;
-  const W = p.wrap.clientWidth;
-  if (W < 640) { pop.classList.add('sheet'); pop.style.left = ''; pop.style.top = ''; }
-  else {
-    pop.classList.remove('sheet');
-    const w = pop.offsetWidth, h = pop.offsetHeight, H = p.wrap.clientHeight;
-    let x = px + 18, y = py - h / 2;
-    if (x + w > W - 8) x = px - w - 18;
-    x = Math.max(8, Math.min(W - w - 8, x)); y = Math.max(8, Math.min(H - h - 8, y));
-    pop.style.left = `${x}px`; pop.style.top = `${y}px`;
-  }
-  pop.querySelector<HTMLButtonElement>('.x')!.onclick = () => closePop(p);
+/** Show an editor in the inspector (the side panel on wide screens, a bottom sheet on phones).
+ * px/py are kept for callers that used to open a floating panel at a point; they are no longer needed. */
+export function openPop(p: Page, _px: number, _py: number, html: string) {
+  const body = p.pop;
+  body.innerHTML = `<div class="insp-bar"><span class="grab" aria-hidden="true"></span><button class="x" aria-label="סגירה">×</button></div>${html}`;
+  body.hidden = false;
+  p.insp.classList.add('open');
+  body.querySelector<HTMLButtonElement>('.x')!.onclick = () => closePop(p);
+  // a single-column layout: bring the editor into view (phones get the sheet instead)
+  if (window.innerWidth >= 720 && window.innerWidth < 1100) p.insp.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  sheetDrag(p);
 }
-export function closePop(p: Page) { p.pop.hidden = true; p.pop.innerHTML = ''; }
+export function closePop(p: Page) { p.pop.hidden = true; p.pop.innerHTML = ''; p.insp.classList.remove('open'); }
+/** What the inspector shows when nothing is selected (e.g. a list of the streets to pick from). */
+export function setEmpty(p: Page, html: string, wire?: (el: HTMLElement) => void) { p.empty.innerHTML = html; wire?.(p.empty); }
+/** Phones: drag the sheet's bar down to close it. */
+function sheetDrag(p: Page) {
+  const bar = p.pop.querySelector<HTMLElement>('.insp-bar');
+  if (!bar || window.innerWidth >= 720) return;
+  let y0: number | null = null;
+  bar.onpointerdown = (e) => { y0 = e.clientY; bar.setPointerCapture(e.pointerId); };
+  bar.onpointermove = (e) => { if (y0 !== null) p.insp.style.transform = `translateY(${Math.max(0, e.clientY - y0)}px)`; };
+  bar.onpointerup = (e) => { const dy = y0 === null ? 0 : e.clientY - y0; y0 = null; p.insp.style.transform = ''; if (dy > 70) closePop(p); };
+}
 
 export function tabs(el: HTMLElement, items: { id: string; name: string }[], cur: string, on: (id: string) => void) {
   el.innerHTML = '';

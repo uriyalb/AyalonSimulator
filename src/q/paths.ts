@@ -4,10 +4,10 @@ import { mkPoly, at, type Pt } from '../engine/geom';
 import type { Block } from '../model/block';
 import { stripsFor } from '../model/block';
 import { baseGraph, evaluate, snap, routeWalk, gardenPolys, anchorTime, type Passage, type WalkResult } from '../model/walk';
-import { makePage, tabs, fmt, animate, legend, openPop, closePop } from '../app/page';
+import { makePage, tabs, fmt, animate, legend, openPop, closePop, setEmpty } from '../app/page';
+import { kpiHtml } from '../app/kpi';
 import { person, COL, TOK, walkRamp } from '../ui/draw';
 import { Life } from '../ui/life';
-import { icon } from '../ui/icons';
 import { rand } from '../ui/particles';
 import { assign, specFromSettings } from '../model/assign';
 
@@ -39,11 +39,17 @@ export function mountPaths(host: HTMLElement, B: Block) {
   }
   const dm = (v: number, b: number) => { const x = (v - b) * 60; return Math.abs(x) < 3 ? '' : `<span class="dchip ${x < 0 ? 'dg' : 'dr'}">${x < 0 ? '▼' : '▲'} ${fmt(Math.abs(x))} שניות לעומת היום</span>`; };
   function renderKpi() {
-    page.kpi.innerHTML = `
-      <div class="good">${icon('walk')}<b>${fmt(res.toGarden, 1)}</b>דקות מהבית לגינה<small>ממוצע לכל הבתים בבלוק. ${dm(res.toGarden, base.toGarden)}</small></div>
-      <div>${icon('bus')}<b>${fmt(res.toBus, 1)}</b>דקות לתחנת האוטובוס הקרובה<small>${dm(res.toBus, base.toBus)}</small></div>
-      <div>${icon('walk')}<b>${fmt(res.cross, 1)}</b>דקות לחצות את הבלוק<small>מנקודה ברחוב מקיף לנקודה ברחוב מקיף אחר. ${dm(res.cross, base.cross)}</small></div>
-      <div class="good">${icon('walk')}<b>${fmt(res.gainers)}</b>בתים שחוסכים דקה או יותר<small>מתוך ${fmt(res.doorAnchors.length)}, בדרך לגינה או לתחנה</small></div>`;
+    const sec = (v: number) => v * 60;
+    page.kpi.innerHTML = kpiHtml([
+      { icon: 'walk', value: `${fmt(res.toGarden, 1)} דק'`, label: 'מהבית לגינה', delta: dm(res.toGarden, base.toGarden), info: 'ממוצע לכל הבתים בבלוק, בדרך הקצרה ביותר: מדרכות, מעברי חצייה, הטיילת בשדרה ושבילי הגינה.' },
+      { icon: 'bus', value: `${fmt(res.toBus, 1)} דק'`, label: 'לתחנת האוטובוס הקרובה', delta: dm(res.toBus, base.toBus), info: 'ממוצע לכל הבתים, לתחנה הקרובה לכל בית.' },
+      { icon: 'walk', value: `${fmt(res.cross, 1)} דק'`, label: 'לחצות את הבלוק', delta: dm(res.cross, base.cross), info: 'ממוצע בין נקודות על רחובות מקיפים שונים: 4 פינות ו-2 נקודות לאורך כל רחוב.' },
+      { icon: 'walk', value: fmt(res.gainers), label: 'בתים שחוסכים דקה או יותר', info: `מתוך ${fmt(res.doorAnchors.length)} בתים בבלוק, בדרך לגינה או לתחנה.${passages.length ? '' : ' ציירו משעול כדי לראות מי מרוויח.'}` },
+    ]);
+    void sec;
+    // the passages drawn so far, in the inspector (remove one at a time)
+    setEmpty(page, `<h3>משעולים</h3>${passages.length ? `<ul class="ilist">${res.wg.passages.map((p, i) => `<li><button data-i="${i}"><span class="nm">משעול ${i + 1}</span><span class="tag">${fmt(p.len)} מ' · מחיקה ×</span></button></li>`).join('')}</ul>` : '<p class="insp-hint">עוד אין משעולים. לחצו "צייר משעול" וסמנו מעבר בין הבתים, או לחצו על בית כדי לראות את הדרך שלו.</p>'}`,
+      (el) => el.querySelectorAll<HTMLButtonElement>('[data-i]').forEach((b) => (b.onclick = () => { passages = passages.filter((_, k) => k !== +b.dataset.i!); scen = 'mine'; recompute(); })));
   }
   function renderTools() {
     page.tools.innerHTML = drawing

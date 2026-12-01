@@ -8,9 +8,9 @@ import {
   type Mode, type PointId, type ParkingResult, type Paint, type Side,
 } from '../model/parking';
 import { evalGarage, garageCfg, defaultExits, garageWalk, streetCrossWait, walkNet, pedSegs, type Garage, type GarageEval, type GarageWalk, type Ramp, type RampType } from '../model/garage';
-import { makePage, tabs, fmt, delta, animate, legend, stripSwatch, live, modeSwitch, openPop, closePop } from '../app/page';
+import { makePage, tabs, fmt, delta, animate, legend, stripSwatch, live, modeSwitch, openPop, closePop, setEmpty } from '../app/page';
+import { kpiHtml, type Kpi } from '../app/kpi';
 import { Life } from '../ui/life';
-import { icon } from '../ui/icons';
 import { ParkLife, SPOT_LEN, BAY_W } from '../ui/parklife';
 import { C } from '../ui/basemap';
 import { vehicle, bay, stairs, person, COL, TOK } from '../ui/draw';
@@ -79,16 +79,27 @@ export function mountParking(host: HTMLElement, B: Block) {
   const changed = () => { scen = 'mine'; recompute(); };
 
   function renderKpi() {
-    const kerb = `<div class="good">${icon('park')}<b>${fmt(res.spots + (ge.active ? garage!.spaces : 0))}</b>${ge.active ? 'מקומות חניה (ברחוב ובחניון)' : 'חניות ברחובות הפנימיים'}<small>${ge.active ? `${fmt(res.spots)} ברחוב ו-${fmt(garage!.spaces)} בחניון. ` : ''}${delta(res.spots + (ge.active ? garage!.spaces : 0), base.spots, true)}</small></div>`;
-    const cruise = `<div>${icon('car')}<b>${fmt(res.cruise)} מ'</b>נסיעה ממוצעת עד שמוצאים חניה ברחוב<small>כ-${fmt(res.cruiseTime / 60, 1)} דקות. ${delta(res.cruise, base.cruise, false, ' מ\'')}</small></div>`;
+    const total = res.spots + (ge.active ? garage!.spaces : 0);
+    const kerb: Kpi = { icon: 'park', value: fmt(total), label: ge.active ? 'מקומות חניה, ברחוב ובחניון' : 'חניות ברחובות הפנימיים', delta: delta(total, base.spots, true),
+      info: ge.active ? `${fmt(res.spots)} ברחוב ו-${fmt(garage!.spaces)} בחניון.` : 'לפי הרוחב והכיוון של כל קטע, בלי 6 מ\' ליד כל צומת ובלי בורות עצים.' };
+    const cruise: Kpi = { icon: 'car', value: `${fmt(res.cruise)} מ'`, label: 'נסיעה עד שמוצאים חניה', delta: delta(res.cruise, base.cruise, false, ' מ\''),
+      info: `ממוצע לכל הנהגים שמחפשים חניה ברחוב, כ-${fmt(res.cruiseTime / 60, 1)} דקות. תלוי בתפוסה ובסדר שבו הרחובות מובילים מחניה לחניה.` };
     if (ge.active && gw) {
-      page.kpi.innerHTML = kerb + cruise + `
-        <div class="${ge.queue ? 'bad' : ''}">${icon('garage')}<b>${fmt(ge.induced)}</b>נסיעות רכב חדשות בשעה (ביקוש מושרה)<small>${fmt(ge.entries)} נכנסים ו-${fmt(ge.exits)} יוצאים בשעה. ביחזקאל עד ${fmt(res.innerCars)} מכוניות בשעה (היום ${fmt(base.innerCars)}).${ge.tunnel ? ` במנהרה עוברות ${fmt(tunnel)} מכוניות בשעה בלי לחנות.` : ''}${ge.queue ? ` <span class="dr">הרמפה מקבלת רק ${fmt(ge.rampCap)} בשעה: נוצר תור ברחוב.</span>` : ''}</small></div>
-        <div>${icon('walk')}<b>${fmt(gw.toHome, 1)} דק'</b>הליכה מהמדרגות של החניון הביתה<small>${fmt(gw.people)} הולכים בשעה. לחצות את יחזקאל: ${fmt(wait)} שניות המתנה (היום ${fmt(waitBase)}).${ped.size ? ` ${ped.size === 1 ? 'קטע אחד' : `${ped.size} קטעים`} להולכי רגל בלבד.` : ''}</small></div>`;
+      page.kpi.innerHTML = kpiHtml([kerb, cruise,
+        { icon: 'garage', value: fmt(ge.induced), label: 'נסיעות חדשות בשעה בגלל החניון', bad: ge.queue,
+          delta: ge.queue ? `<span class="dchip dr">תור ברחוב: הרמפה מקבלת ${fmt(ge.rampCap)} בשעה</span>` : '',
+          info: `${fmt(ge.entries)} נכנסים ו-${fmt(ge.exits)} יוצאים בשעה. ביחזקאל עד ${fmt(res.innerCars)} מכוניות בשעה (היום ${fmt(base.innerCars)}).${ge.tunnel ? ` במנהרה עוברות ${fmt(tunnel)} מכוניות בשעה בלי לחנות.` : ''}` },
+        { icon: 'walk', value: `${fmt(gw.toHome, 1)} דק'`, label: 'הליכה מהחניון הביתה', delta: delta(wait, waitBase, false, ' ש\' המתנה לחצייה'),
+          info: `${fmt(gw.people)} הולכים בשעה בין המדרגות לבתים. לחצות את יחזקאל: ${fmt(wait)} שניות המתנה (היום ${fmt(waitBase)}).${ped.size ? ` ${ped.size === 1 ? 'קטע אחד' : `${ped.size} קטעים`} להולכי רגל בלבד.` : ''}` },
+      ]);
     } else {
-      page.kpi.innerHTML = kerb + cruise + `
-        <div class="${res.through > base.through * 1.2 + 10 ? 'bad' : ''}">${icon('car')}<b>${fmt(res.through)}</b>מכוניות בשעה שמקצרות דרך הרחובות הפנימיים<small>${delta(res.through, base.through, false)}</small></div>
-        <div class="${res.singleEntry ? 'bad' : ''}">${icon('cross')}<b>${res.singleEntry}</b>קטעים שנכנסים אליהם רק מכניסה אחת<small>מתוך ${B.cfg.arms.filter((a) => a.dir !== 'out').length} כניסות לאזור</small></div>`;
+      const nIn = B.cfg.arms.filter((a) => a.dir !== 'out').length;
+      page.kpi.innerHTML = kpiHtml([kerb, cruise,
+        { icon: 'car', value: fmt(res.through), label: 'מכוניות בשעה שמקצרות דרך', delta: delta(res.through, base.through, false), bad: res.through > base.through * 1.2 + 10,
+          info: 'נהגים שעוברים ברחובות הפנימיים בדרך למקום אחר, לפי מודל התנועה. זה הקטע העמוס מביניהם.' },
+        { icon: 'cross', value: fmt(res.singleEntry), label: 'קטעים עם כניסה אחת', delta: delta(res.singleEntry, base.singleEntry, false), bad: res.singleEntry > 0,
+          info: `קטעים עם חניות שמגיעים אליהם רק מאחת מ-${nIn} הכניסות לאזור. מי שמגיע מכניסה אחרת עושה סיבוב.` },
+      ]);
     }
   }
   function renderTools() {
@@ -109,16 +120,19 @@ export function mountParking(host: HTMLElement, B: Block) {
     }[tool];
     page.ctx.innerHTML = `${ctx}${msg ? ` <span class="warn">${msg}</span>` : ''}${ge.msg && tool === 'garage' ? ` <span class="warn">${ge.msg}</span>` : ''}`;
   }
+  /** The segments in the inspector (while nothing is being edited): direction, spaces and access, click to change. */
   function renderChips() {
     const nIn = B.cfg.arms.filter((a) => a.dir !== 'out').length;
-    page.below.innerHTML = `<div class="chips">${res.perPoint.map((x) => {
-      const segs = segsOf(B, x.id), m = effMode(B, segs[0], modes[x.id]);
-      return `<span class="chip" data-p="${x.id}"><b>${pointName(B, x.id)}</b>${MODE_TXT[m]} · ${x.spots} חניות${x.spots ? ` · ${x.reach === nIn ? 'מכל הכניסות' : `מ-${x.reach} כניסות`}` : ''}</span>`;
-    }).join('')}</div>`;
-    page.below.querySelectorAll<HTMLElement>('[data-p]').forEach((el) => {
-      el.onmouseenter = () => { hiPoint = el.dataset.p!; };
-      el.onmouseleave = () => { hiPoint = null; };
-    });
+    page.below.innerHTML = '';
+    setEmpty(page, `<h3>הקטעים</h3><p class="insp-hint">בחרו קטע, כאן או בחץ שעל המפה, כדי לשנות את הכיוון שלו.</p><ul class="ilist">${res.perPoint.map((x) => {
+      const segs = segsOf(B, x.id), m = effMode(B, segs[0], modes[x.id]), ch = modes[x.id] !== TODAY_MODES[x.id];
+      return `<li><button data-p="${x.id}"><span class="nm">${pointName(B, x.id)}${ch ? ' <span class="tag">· שונה</span>' : ''}</span><span class="tag">${m === 'fwd' || m === 'back' ? `${arrowFor(x.id, m)} ` : ''}${MODE_TXT[m]}</span>
+        <span class="sub">${x.spots} חניות${x.spots ? ` · ${x.reach === nIn ? 'מכל הכניסות' : `מ-${x.reach} מתוך ${nIn} כניסות`}` : ''}</span></button></li>`;
+    }).join('')}</ul>`, (el) => el.querySelectorAll<HTMLButtonElement>('[data-p]').forEach((b) => {
+      b.onclick = () => chooseMode(b.dataset.p!);
+      b.onmouseenter = () => { hiPoint = b.dataset.p!; }; b.onmouseleave = () => { hiPoint = null; };
+      b.onfocus = () => { hiPoint = b.dataset.p!; }; b.onblur = () => { hiPoint = null; };
+    }));
   }
   function renderLegend() {
     const items = [

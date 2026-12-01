@@ -2,9 +2,9 @@
 import type { Block, StreetId, StreetSet, Strip } from '../model/block';
 import { cloneSet, stripsFor, fits, whyNot, isStreet } from '../model/block';
 import { assign, specFromSettings, type Result } from '../model/assign';
-import { makePage, tabs, fmt, delta, animate, openPop, closePop, legend, stripSwatch, live } from '../app/page';
+import { makePage, tabs, fmt, delta, animate, openPop, closePop, legend, stripSwatch, live, setEmpty } from '../app/page';
 import { Life } from '../ui/life';
-import { icon } from '../ui/icons';
+import { kpiHtml } from '../app/kpi';
 import { C } from '../ui/basemap';
 import { vehicle, person, bike, COL, TOK } from '../ui/draw';
 import { renderSection } from '../ui/section';
@@ -49,24 +49,32 @@ export function mountLanes(host: HTMLElement, B: Block) {
     const avgBus = busT.length ? busT.reduce((s, b) => s + b.time, 0) / busT.length / 60 : 0;
     const baseBus = base.buses.reduce((s, b) => s + b.time, 0) / base.buses.length / 60;
     const L = LRT_ST ? res.lrt[LRT_ST] : undefined;
-    page.kpi.innerHTML = `
-      <div class="good">${icon('car')}<b>${fmt(f.road.act)}</b>אנשים בשעה בכביש של ${name}<small>ברכב, בתחבורה ציבורית ובאופניים, מתוך ${fmt(f.road.cap)} שהכביש יכול להעביר. ${delta(f.road.cap, f0.road.cap, true)}</small></div>
-      <div class="${f.walk.over ? 'bad' : ''}">${icon('walk')}<b>${fmt(f.walk.act)}</b>הולכים בשעה על המדרכות<small>מדרכה ${fmt(f.walk.width, 1)} מ', יכולה להעביר ${fmt(f.walk.cap)} בנוחות. ${delta(f.walk.cap, f0.walk.cap, true)}</small></div>
-      <div>${icon('clock')}<b>${fmt(res.meanDelay)}</b>שניות המתנה לרכב בצמתים<small>${delta(res.meanDelay, base.meanDelay, false, ' ש\'')}</small></div>
-      <div>${icon('bus')}<b>${busT.length < res.buses.length ? '—' : fmt(avgBus, 1)}</b>דקות לאוטובוס לחצות את האזור<small>${busT.length < res.buses.length ? `<span class="dr">${res.buses.length - busT.length} קווים בלי נתיב בכיוון שלהם</span>` : delta(avgBus, baseBus, false, ' דק\'', 1)}</small></div>
-      ${L ? `<div class="${L.crowded ? 'bad' : 'good'}">${icon('rail')}<b>${fmt(L.riders.fwd + L.riders.back)}</b>נוסעים בשעה ב${L.name}<small>רכבת כל ${fmt(L.headway)} דקות, ${fmt(L.cap)} מקומות בשעה לכל כיוון. בתחנת ${B.cfg.streets[LRT_ST!].lrt!.station.name}: ${fmt(L.on)} עולים ו-${fmt(L.off)} יורדים.${L.crowded ? ' <span class="dr">צפוף: יש יותר נוסעים ממקומות.</span>' : ''}</small></div>` : ''}`;
+    const busGone = res.buses.length - busT.length;
+    page.kpi.innerHTML = kpiHtml([
+      { icon: 'car', value: fmt(f.road.act), label: `אנשים בשעה בכביש של ${name}`, delta: delta(f.road.act, f0.road.act, true),
+        info: `ברכב, באוטובוס, ברכבת ובאופניים. הכביש יכול להעביר עד ${fmt(f.road.cap)} אנשים בשעה${f.road.cap !== f0.road.cap ? ` (היום ${fmt(f0.road.cap)})` : ''}.` },
+      { icon: 'walk', value: fmt(f.walk.act), label: 'הולכים בשעה על המדרכות', delta: delta(f.walk.cap, f0.walk.cap, true), bad: f.walk.over,
+        info: `מדרכה של ${fmt(f.walk.width, 1)} מ' בכל צד מעבירה בנוחות עד ${fmt(f.walk.cap)} הולכים בשעה.${f.walk.over ? ' עכשיו יש יותר הולכים ממה שהמדרכה מעבירה בנוחות.' : ''}` },
+      { icon: 'clock', value: `${fmt(res.meanDelay)} ש'`, label: 'המתנה לרכב בצמתים', delta: delta(res.meanDelay, base.meanDelay, false, ' ש\''),
+        info: 'ממוצע לכל המכוניות שנכנסות לאזור, ברמזורים ובצמתים בלי רמזור.' },
+      { icon: 'bus', value: busGone ? '—' : `${fmt(avgBus, 1)} דק'`, label: 'לאוטובוס לחצות את האזור', delta: busGone ? `<span class="dchip dr">${busGone} קווים בלי נתיב</span>` : delta(avgBus, baseBus, false, ' דק\'', 1),
+        info: 'זמן ממוצע לקווים שעוברים באזור, כולל עצירה בתחנה והמתנה ברמזורים.' },
+      ...(L ? [{ icon: 'rail' as const, value: fmt(L.riders.fwd + L.riders.back), label: `נוסעים בשעה ב${L.name}`, bad: L.crowded,
+        delta: L.crowded ? '<span class="dchip dr">צפוף: יותר נוסעים ממקומות</span>' : '',
+        info: `רכבת כל ${fmt(L.headway)} דקות, ${fmt(L.cap)} מקומות בשעה לכל כיוון. בתחנת ${B.cfg.streets[LRT_ST!].lrt!.station.name} עולים ${fmt(L.on)} ויורדים ${fmt(L.off)} בשעה.` }] : []),
+    ]);
   }
 
   function renderBelow() {
     const c = B.cfg.streets[sel];
-    page.below.innerHTML = `<div class="tiles5">${STREETS.map((st) => {
-      const f = res.streets[st];
-      return `<button class="t5 ${st === sel ? 'on' : ''}" data-st="${st}"><span class="n">${B.cfg.streets[st].name}</span>
-        <span class="cap"><i style="width:${Math.min(100, (f.road.act / f.road.cap) * 100)}%"></i></span>
-        <span class="v"><b>${fmt(f.road.act)}</b> מתוך ${fmt(f.road.cap)}</span></button>`;
-    }).join('')}</div>
-    <div class="xs-panel"><h3>החתך של ${c.name}</h3><p class="muted small">גררו רצועה הצידה כדי להזיז אותה, או את הידית הכחולה בקצה שלה כדי לשנות רוחב. המדרכה מקבלת את מה שנשאר.</p><div id="xs"></div></div>`;
-    page.below.querySelectorAll<HTMLButtonElement>('[data-st]').forEach((b) => (b.onclick = () => select(b.dataset.st as StreetId)));
+    // the streets to choose from, in the inspector while nothing is being edited
+    setEmpty(page, `<h3>הרחובות</h3><p class="insp-hint">בחרו רחוב, כאן או במפה, כדי לשנות את הנתיבים שלו.</p><ul class="ilist">${STREETS.map((st) => {
+      const f = res.streets[st], changedSt = JSON.stringify(set[st]) !== JSON.stringify(TODAY[st]);
+      return `<li><button data-st="${st}" class="${st === sel ? 'cur' : ''}"><span class="nm">${B.cfg.streets[st].name}${changedSt ? ' <span class="tag">· שונה</span>' : ''}</span><span class="tag">${fmt(f.road.act)} מתוך ${fmt(f.road.cap)}</span>
+        <span class="bar" aria-hidden="true"><i style="width:${Math.min(100, (f.road.act / Math.max(1, f.road.cap)) * 100)}%"></i></span></button></li>`;
+    }).join('')}</ul><p class="muted small" style="margin-top:8px">אנשים בשעה בכביש, מתוך כמה שהכביש יכול להעביר.</p>`,
+    (el) => el.querySelectorAll<HTMLButtonElement>('[data-st]').forEach((b) => (b.onclick = () => select(b.dataset.st as StreetId))));
+    page.below.innerHTML = `<div class="xs-panel"><h3>החתך של ${c.name}</h3><p class="muted small">גררו רצועה הצידה כדי להזיז אותה, או את הידית בקצה שלה כדי לשנות רוחב. המדרכה מקבלת את מה שנשאר.</p><div id="xs"></div></div>`;
     drawSection();
   }
   function drawSection() {
@@ -101,14 +109,16 @@ export function mountLanes(host: HTMLElement, B: Block) {
         <label class="chk"><input type="checkbox" data-b="${bk}" ${on ? 'checked' : ''} ${!on && !ok({ [bk]: true }) ? `disabled title="${why({ [bk]: true })}"` : ''}> נת"צ</label></div>`;
     };
     const L = c.lrt;
-    openPop(page, popAt![0], popAt![1], `<h3>${c.name}</h3>
+    openPop(page, popAt![0], popAt![1], `<h3>${c.name}</h3><p class="muted small" style="margin:-4px 0 6px">↑ ${c.fwd} · ↓ ${c.back}</p>
       ${row('fwd')}${row('back')}
       <div class="prow"><label class="chk"><input type="checkbox" data-b="bike" ${s.bike ? 'checked' : ''} ${!s.bike && !ok({ bike: true }) ? `disabled title="${why({ bike: true })}"` : ''}> שביל אופניים</label>
         <span class="step">חניה ${btn('parking', -1, s.parking <= 0)}<b>${['אין', 'צד אחד', 'שני צדדים'][s.parking]}</b>${btn('parking', 1, s.parking >= 2 || !ok({ parking: s.parking + 1 }), why({ parking: s.parking + 1 }))}</span></div>
       ${L ? `<div class="prow lrt"><label class="chk"><input type="checkbox" id="lrt" ${s.lrt ? 'checked' : ''}> רכבת קלה (${L.name})</label>
         ${s.lrt ? `<label class="mini rail">רכבת כל <input type="range" id="hw" min="${L.headways[0]}" max="${L.headways[1]}" step="1" value="${s.lrtHeadway ?? L.headway}"><b id="hwv">${s.lrtHeadway ?? L.headway}</b> דק'</label>` : ''}</div>` : ''}
       ${note ? `<p class="warn small">${note}</p>` : ''}
+      <div class="prow"><button id="reset-st" ${JSON.stringify(s) === JSON.stringify(TODAY[st]) ? 'disabled' : ''}>↺ החזרה למצב היום</button></div>
       <p class="muted small">החתך המלא, עם הרוחבות והמספרים, מתחת למפה.</p>`);
+    page.pop.querySelector<HTMLButtonElement>('#reset-st')!.onclick = () => { set[st] = JSON.parse(JSON.stringify(TODAY[st])); note = ''; changed(); };
     page.pop.querySelectorAll<HTMLButtonElement>('button[data-k]').forEach((b) => (b.onclick = () => { const k = b.dataset.k as 'fwd' | 'back' | 'parking'; s[k] = Math.max(0, Math.min(2, s[k] + +b.dataset.d!)); note = ''; changed(); }));
     page.pop.querySelectorAll<HTMLInputElement>('input[data-b]').forEach((i) => (i.onchange = () => { (s[i.dataset.b as 'bike'] as boolean) = i.checked; note = ''; changed(); }));
     const lrt = page.pop.querySelector<HTMLInputElement>('#lrt');
