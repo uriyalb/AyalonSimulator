@@ -440,7 +440,7 @@ export function mountParking(host: HTMLElement, B: Block) {
   }, () => {
     const m = page.map, ctx = m.ctx;
     m.drawBase();
-    if (hiPoint) for (const seg of segsOf(B, hiPoint)) m.outline(seg, 'rgba(17,18,20,.9)');
+    if (hiPoint) m.halo(segsOf(B, hiPoint), 'rgba(17,18,20,.18)');
     if (tool === 'paint') {
       ctx.setLineDash([3 * m.dpr, 3 * m.dpr]); ctx.strokeStyle = 'rgba(17,18,20,.55)'; ctx.lineWidth = 2 * m.dpr;
       for (const id of POINTS) for (const seg of segsOf(B, id)) {

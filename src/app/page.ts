@@ -42,6 +42,8 @@ export function makePage(host: HTMLElement, B: Block, q: { title: string; intro:
         <div class="mapwrap" id="wrap">
           <canvas id="map" aria-label="מפת הבלוק" role="img"></canvas>
           <div class="tip" id="tip" hidden></div>
+          <div class="zoom" role="group" aria-label="זום"><button data-z="in" aria-label="התקרבות">+</button><button data-z="out" aria-label="התרחקות">−</button><button data-z="fit" aria-label="כל הבלוק" title="כל הבלוק">⤢</button></div>
+          <div class="zhint" id="zhint" hidden>כדי להתקרב: Ctrl + גלגלת, או שתי אצבעות</div>
         </div>
         <div class="legend2" id="legend"></div>
       </section>
@@ -77,6 +79,7 @@ export function makePage(host: HTMLElement, B: Block, q: { title: string; intro:
   };
   setEmpty(page, '<p class="insp-hint">לחצו על משהו במפה כדי לשנות אותו.</p>');
   playback(page, $('play'));
+  zoomPan(page, cv, $('zhint'));
   // hover tooltip
   const tip = $('tip');
   cv.addEventListener('pointermove', (e) => {
@@ -105,6 +108,54 @@ export function makePage(host: HTMLElement, B: Block, q: { title: string; intro:
     }, 30);
   });
   return page;
+}
+
+/** Zoom and pan: Ctrl/⌘ + wheel or a trackpad pinch, two-finger pinch on touch, drag on the map to pan
+ * (tools that drag set page.dragging first and win), and +/−/fit buttons. A plain wheel scrolls the page. */
+function zoomPan(p: Page, cv: HTMLCanvasElement, hint: HTMLElement) {
+  const m = p.map;
+  let hintT = 0;
+  cv.addEventListener('wheel', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) { hint.hidden = false; clearTimeout(hintT); hintT = window.setTimeout(() => (hint.hidden = true), 1400); return; }
+    e.preventDefault();
+    const r = cv.getBoundingClientRect();
+    m.zoomAt(Math.exp(-e.deltaY * 0.0025), e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  p.wrap.querySelectorAll<HTMLButtonElement>('[data-z]').forEach((b) => (b.onclick = () => {
+    const z = b.dataset.z;
+    if (z === 'fit') { m.fitView(); return; }
+    m.zoomAt(z === 'in' ? 1.6 : 1 / 1.6, cv.clientWidth / 2, cv.clientHeight / 2);
+  }));
+  const pts = new Map<number, { x: number; y: number }>();
+  let panning = false, moved = 0, pinch: { d: number } | null = null;
+  cv.addEventListener('pointerdown', (e) => { pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0; panning = false; if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) }; } });
+  cv.addEventListener('pointermove', (e) => {
+    const prev = pts.get(e.pointerId);
+    if (!prev) return;
+    const cur = { x: e.clientX, y: e.clientY };
+    pts.set(e.pointerId, cur);
+    if (pts.size === 2 && pinch) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y), r = cv.getBoundingClientRect();
+      m.zoomAt(d / Math.max(1, pinch.d), (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top);
+      pinch.d = d; p.dragging = true; return;
+    }
+    if (p.dragging && !panning) return; // a tool is dragging
+    moved += Math.hypot(cur.x - prev.x, cur.y - prev.y);
+    if (!panning && moved > 6 && m.zoom > 1.001) panning = true;
+    if (panning) { m.panBy(cur.x - prev.x, cur.y - prev.y); cv.style.cursor = 'grabbing'; }
+  });
+  const end = (e: PointerEvent) => {
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    if (panning) {
+      panning = false;
+      // the click that ends a pan is not a click on the map
+      window.addEventListener('click', (ev) => { ev.stopPropagation(); ev.preventDefault(); }, { capture: true, once: true });
+    }
+    if (!pts.size) p.dragging = false;
+  };
+  cv.addEventListener('pointerup', end);
+  cv.addEventListener('pointercancel', end);
 }
 
 function playback(p: Page, el: HTMLElement) {

@@ -18,7 +18,13 @@ export type StripsOf = (seg: Seg) => Strip[];
 export class BaseMap {
   cv: HTMLCanvasElement; ctx: CanvasRenderingContext2D; B: Block;
   scale = 1; ox = 0; oy = 0; dpr = 1; bounds: [number, number, number, number];
+  /** zoom (1 = the whole block) and the world point at the centre of the view */
+  zoom = 1; cx = 0; cy = 0; private fitScale = 1;
   private bg: HTMLCanvasElement | null = null;
+  /** the transform the cached background was drawn with (to scale it while a new one is pending) */
+  private bgView = { scale: 1, ox: 0, oy: 0 };
+  private bgTimer = 0;
+  onView: (() => void) | null = null;
   stripsOf: StripsOf;
 
   constructor(cv: HTMLCanvasElement, B: Block, stripsOf: StripsOf) {
@@ -38,11 +44,44 @@ export class BaseMap {
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this.cv.width = Math.round(r.width * this.dpr); this.cv.height = Math.round(r.height * this.dpr);
     const [x0, y0, x1, y1] = this.bounds;
-    this.scale = Math.min(this.cv.width / (x1 - x0), this.cv.height / (y1 - y0));
-    this.ox = this.cv.width / 2 - ((x0 + x1) / 2) * this.scale;
-    this.oy = this.cv.height / 2 + ((y0 + y1) / 2) * this.scale;
+    this.fitScale = Math.min(this.cv.width / (x1 - x0), this.cv.height / (y1 - y0));
+    this.zoom = 1; this.cx = (x0 + x1) / 2; this.cy = (y0 + y1) / 2;
+    this.applyView();
     this.bg = null;
   }
+  private applyView() {
+    this.scale = this.fitScale * this.zoom;
+    this.ox = this.cv.width / 2 - this.cx * this.scale;
+    this.oy = this.cv.height / 2 + this.cy * this.scale;
+  }
+  /** Zoom by a factor around a point on screen (CSS px), within 1x-6x; keep the view over the block. */
+  zoomAt(f: number, px: number, py: number) {
+    const w = this.toWorld(px, py);
+    const z = Math.max(1, Math.min(6, this.zoom * f));
+    this.zoom = z; this.scale = this.fitScale * z;
+    // keep the world point under the pointer where it was
+    this.cx = w[0] - (px * this.dpr - this.cv.width / 2) / this.scale;
+    this.cy = w[1] + (py * this.dpr - this.cv.height / 2) / this.scale;
+    this.clampView(); this.viewChanged();
+  }
+  /** Pan by screen px. */
+  panBy(dx: number, dy: number) { this.cx -= (dx * this.dpr) / this.scale; this.cy += (dy * this.dpr) / this.scale; this.clampView(); this.viewChanged(); }
+  fitView() { const [x0, y0, x1, y1] = this.bounds; this.zoom = 1; this.cx = (x0 + x1) / 2; this.cy = (y0 + y1) / 2; this.applyView(); this.viewChanged(); }
+  private clampView() {
+    const [x0, y0, x1, y1] = this.bounds, hw = this.cv.width / 2 / this.scale, hh = this.cv.height / 2 / this.scale;
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    this.cx = Math.max(Math.min(mx, x0 + hw), Math.min(Math.max(mx, x1 - hw), this.cx));
+    this.cy = Math.max(Math.min(my, y0 + hh), Math.min(Math.max(my, y1 - hh), this.cy));
+    this.applyView();
+  }
+  /** The background is redrawn at the new scale once the view rests; until then the old one is scaled. */
+  private viewChanged() {
+    clearTimeout(this.bgTimer);
+    this.bgTimer = window.setTimeout(() => { this.bg = null; }, 140);
+    this.onView?.();
+  }
+  /** Inside the framed area (plus a margin): agents beyond it are not drawn. */
+  inFrame(x: number, y: number, m = 10) { const [x0, y0, x1, y1] = this.bounds; return x >= x0 - m && x <= x1 + m && y >= y0 - m && y <= y1 + m; }
   invalidate() { this.bg = null; }
   X(x: number) { return this.ox + x * this.scale; }
   Y(y: number) { return this.oy - y * this.scale; }
@@ -147,10 +186,14 @@ export class BaseMap {
     }
     // labels
     ctx.font = `${Math.round(12 * this.dpr)}px Heebo, Arial, sans-serif`; ctx.textAlign = 'center';
-    const done = new Set<string>();
+    const done = new Set<string>(), boxes: [number, number, number, number][] = [];
     for (const seg of [...B.segs].sort((a, b) => b.len - a.len)) {
       const name = segName(B, seg);
       if (done.has(name) || seg.len < 50) continue;
+      // skip a label that would overlap one already placed (rough box around the rotated text)
+      { const q0 = at(seg.poly, seg.len / 2), half = (ctx.measureText(name).width / 2 + 6 * this.dpr), x = this.X(q0.x), y = this.Y(q0.y), bx: [number, number, number, number] = [x - half, y - half, x + half, y + half];
+        if (boxes.some((o) => bx[0] < o[2] && bx[2] > o[0] && bx[1] < o[3] && bx[3] > o[1])) continue;
+        boxes.push(bx); }
       done.add(name);
       const q = at(seg.poly, seg.len / 2), w = this.stripsOf(seg).reduce((a, s) => a + s.width, 0) / 2 + 4;
       let ang = Math.atan2(-q.dy, q.dx);
@@ -191,7 +234,20 @@ export class BaseMap {
     this.bg = c;
   }
 
-  drawBase() { if (!this.bg) this.drawBg(); this.ctx.drawImage(this.bg!, 0, 0); }
+  drawBase() {
+    if (!this.bg) { this.drawBg(); this.bgView = { scale: this.scale, ox: this.ox, oy: this.oy }; }
+    const v = this.bgView, k = this.scale / v.scale;
+    if (Math.abs(k - 1) < 1e-6 && Math.abs(v.ox - this.ox) < 0.01 && Math.abs(v.oy - this.oy) < 0.01) { this.ctx.drawImage(this.bg!, 0, 0); return; }
+    // while zooming or panning: the old background, moved and scaled (redrawn sharp when the view rests)
+    this.ctx.fillStyle = C.land; this.ctx.fillRect(0, 0, this.cv.width, this.cv.height);
+    this.ctx.drawImage(this.bg!, this.ox - v.ox * k, this.oy - v.oy * k, this.bg!.width * k, this.bg!.height * k);
+  }
+  /** A soft band along segments (selection / hover), instead of a hard outline. */
+  halo(segs: Seg[], col = 'rgba(17,18,20,.14)', extra = 6) {
+    const c = this.ctx; c.save(); c.strokeStyle = col; c.lineCap = 'round'; c.lineJoin = 'round';
+    for (const s of segs) { const w = this.stripsOf(s).reduce((a, x) => a + x.width, 0); c.lineWidth = (w + extra) * this.scale; this.path(s.poly.pts); c.stroke(); }
+    c.restore();
+  }
 
   /** Outline a segment's whole cross-section (selection). */
   outline(seg: Seg, col: string) {

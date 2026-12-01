@@ -2,7 +2,7 @@
 // the mean signal wait, Lev Avraham) plus passages drawn by the user. Shortest walking times between
 // building entrances, bus stops and destinations, before and after.
 import type { Pt } from '../engine/geom';
-import { mkPoly, offset, cut, distToPoly, segIntersect, at, type Poly } from '../engine/geom';
+import { mkPoly, offset, cut, distToPoly, segIntersect, polysIntersect, at, type Poly } from '../engine/geom';
 import type { Block, Seg } from './block';
 import { sidewalk, isInner, isArm, segName, innerStrips, toLocal, strips, stripOffsets } from './block';
 
@@ -150,6 +150,19 @@ function generatedPaths(B: Block): Pt[][] {
     const half = ss.reduce((a, x) => a + x.width, 0) / 2;
     lines.push(mkPoly(offset(seg.poly.pts, half)), mkPoly(offset(seg.poly.pts, -half)));
   }
+  // buildings: no generated path may cross one
+  const blds = B.raw.background.buildings.map((f) => { const o: Pt[] = []; for (let i = 0; i < f.length; i += 2) o.push([f[i], f[i + 1]]); return o; });
+  const bb = blds.map((b) => [Math.min(...b.map((q) => q[0])), Math.min(...b.map((q) => q[1])), Math.max(...b.map((q) => q[0])), Math.max(...b.map((q) => q[1]))]);
+  const clear = (a: Pt, b: Pt) => {
+    const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+    for (let i = 0; i < blds.length; i++) {
+      const q = bb[i];
+      if (q[2] < x0 || q[0] > x1 || q[3] < y0 || q[1] > y1) continue;
+      const ring = [...blds[i], blds[i][0]];
+      if (polysIntersect([a, b], ring) || inside(blds[i], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) return false;
+    }
+    return true;
+  };
   for (const poly of gardenPolys(B)) {
     if (poly.length < 3) continue;
     // entrances: edge points within 6 m of a street edge, at least 18 m apart
@@ -166,6 +179,7 @@ function generatedPaths(B: Block): Pt[][] {
     const gates: Pt[] = [];
     ring.forEach((p, i) => {
       if (nearest[i].d >= thresh || !gates.every((g) => Math.hypot(g[0] - p[0], g[1] - p[1]) > 18)) return;
+      if (nearest[i].d > 4 && !clear(nearest[i].q, p)) return; // a way in only where no building stands in between
       gates.push(p);
       if (nearest[i].d > 4) out.push([nearest[i].q, p]); // the way in from the street
     });
@@ -178,7 +192,7 @@ function generatedPaths(B: Block): Pt[][] {
     const used = new Set<string>();
     inPts.forEach((g, i) => {
       out.push([gates[i], g]); // the entrance
-      if (hub && insideLine(g, hub)) out.push([g, hub]);
+      if (hub && insideLine(g, hub) && clear(g, hub)) out.push([g, hub]);
     });
     // direct links between entrances that see each other, the shortest first, at most 2 per entrance
     const deg = inPts.map(() => 0);
@@ -186,7 +200,7 @@ function generatedPaths(B: Block): Pt[][] {
     for (let i = 0; i < inPts.length; i++) for (let j = i + 1; j < inPts.length; j++) pairs.push([i, j, Math.hypot(inPts[i][0] - inPts[j][0], inPts[i][1] - inPts[j][1])]);
     pairs.sort((a, b) => a[2] - b[2]);
     for (const [i, j] of pairs) {
-      if (deg[i] >= 2 || deg[j] >= 2 || used.has(`${i}:${j}`) || !insideLine(inPts[i], inPts[j])) continue;
+      if (deg[i] >= 2 || deg[j] >= 2 || used.has(`${i}:${j}`) || !insideLine(inPts[i], inPts[j]) || !clear(inPts[i], inPts[j])) continue;
       out.push([inPts[i], inPts[j]]); deg[i]++; deg[j]++; used.add(`${i}:${j}`);
     }
   }

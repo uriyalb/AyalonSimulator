@@ -286,3 +286,8 @@ details.method summary{cursor:pointer;font-family:Rubik,Heebo,sans-serif;font-we
 .kpi .ki[open] summary{background:var(--ink);color:var(--card)}
 .kpi .ki p{margin:6px 0 0;font-size:12.5px;color:var(--mute);line-height:1.4}
 .ilist button.cur{box-shadow:inset 0 0 0 2px var(--ink)}
+#map{touch-action:none}
+.zoom{position:absolute;top:10px;inset-inline-end:10px;display:flex;flex-direction:column;background:var(--panel);border-radius:12px;padding:3px;gap:2px;z-index:2}
+.zoom button{background:transparent;color:var(--panel-ink);width:34px;height:34px;padding:0;font-size:18px;line-height:1;border-radius:9px}
+.zoom button:hover{background:var(--field)}
+.zhint{position:absolute;inset-inline:0;top:50%;margin:auto;width:max-content;max-width:90%;transform:translateY(-50%);background:var(--panel);color:var(--panel-ink);padding:8px 14px;border-radius:12px;font-size:14px;pointer-events:none;animation:pop var(--t-fast) var(--ease-out);z-index:3}

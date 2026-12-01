@@ -242,7 +242,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
   animate(page, (dt) => { life.step(dt); count(page.sim.t); }, () => {
     const m = page.map, c = m.ctx;
     m.drawBase();
-    for (const seg of B.bySt[sel]) m.outline(seg, 'rgba(17,18,20,.55)');
+    m.halo(B.bySt[sel], 'rgba(17,18,20,.16)');
     life.draw(m);
     life.drawSignals(m);
     if (line) {

@@ -159,6 +159,7 @@ export class Traffic {
     for (const v of this.vehs) {
       const a = this.alpha(v);
       if (a <= 0.01) continue;
+      { const q = at(v.legs[v.i].poly, v.s); if (!m.inFrame(q.x, q.y, 12)) continue; } // queues beyond the map's frame
       if (v.kind === 'tram') {
         const sec = v.len / 2;
         tram(c, [this.pose(v, m, 0), this.pose(v, m, sec + 0.6)], sec - 0.6, v.w, k, v.col, a);
@@ -205,6 +206,7 @@ export class Walkers {
     const r = Math.max(1.3 * m.dpr, 0.4 * m.scale);
     for (const w of this.ws) {
       const q = at(w.poly, w.s), a = Math.min(1, w.age / 0.6, (w.poly.len - w.s) / 3);
+      if (!m.inFrame(q.x, q.y, 12)) continue;
       person(m.ctx, m.X(q.x), m.Y(q.y), r, w.col, a);
     }
   }
