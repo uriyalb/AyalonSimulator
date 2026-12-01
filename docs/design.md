@@ -46,3 +46,19 @@ The map palette is `C` in `src/ui/basemap.ts`: light tints of the same mode colo
 - **Durations:** 120 ms for hover, 220 ms for UI changes, about 600 ms for camera moves on the picker map. Camera moves use an eased tween, so they start and stop softly.
 - **Stagger:** page content enters in sequence, 40 ms apart.
 - **Reduced motion:** `prefers-reduced-motion` shortens everything to an instant change.
+
+## Words
+One term per idea, everywhere: question pages, the inspector, KPI cards, hover tips, the method text.
+
+| Idea | Term | Not |
+|---|---|---|
+| bus lane | נת"צ | תח"צ, נתיב תחבורה ציבורית |
+| a street without cars | רחוב להולכי רגל | סגור לרכב |
+| a path between buildings | משעול | מעבר, קיצור |
+| underground parking / its access / the link between ramps | חניון / רמפה / מנהרה | |
+| the central green walk of a boulevard | טיילת | |
+| a light-rail stop | תחנה, with the platform as רציף | |
+
+- **Units:** מ', דק', ש' (seconds), "בשעה".
+- **Numbers:** people and cars are whole numbers with thousands separators; minutes take one decimal.
+- **Page text:** a question page has a title (the question), one "what you can do" line, and one line per scenario saying how it differs from today. Longer explanations go behind the "?" on a card or into "איך זה מחושב".

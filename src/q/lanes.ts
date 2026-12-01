@@ -159,7 +159,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
     const f = res.streets[seg.street];
     return { html: `<b>${B.cfg.streets[seg.street].name}</b>: ${fmt(f.road.act)} אנשים בשעה בכביש, ${fmt(f.walk.act)} על המדרכות. לחצו לשינוי.`, cursor: 'pointer' };
   };
-  page.ctx.textContent = 'לחצו על רחוב במפה (או על אחד הכפתורים מתחת) כדי לשנות את הנתיבים שלו. הקו המקווקו על הרחוב סופר את מי שעובר בו.';
+  page.ctx.textContent = 'לחצו על רחוב כדי לשנות את הנתיבים שלו. הקו המקווקו על הרחוב הנבחר סופר את מי שעובר.';
   const cs = document.createElement('label');
   cs.className = 'mini car'; cs.title = 'כמות התנועה שנכנסת לאזור, ביחס להנחה של שעת השיא';
   cs.innerHTML = `תנועה <input type="range" min="0.6" max="1.4" step="0.05" value="1"><b>100%</b>`;
