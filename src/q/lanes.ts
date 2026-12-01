@@ -1,25 +1,30 @@
 // Question 1: how many people can a street move, and how many does it move at peak, given its lanes.
 import type { Block, StreetId, StreetSet, Strip } from '../model/block';
-import { cloneSet, stripsFor, sidewalk, fits, whyNot, isStreet, strips as stripsOfSet } from '../model/block';
-import { assign, specFromSettings, type Result, type StreetFlows } from '../model/assign';
-import { makePage, tabs, fmt, delta, loop, openPop, closePop } from '../app/page';
+import { cloneSet, stripsFor, fits, whyNot, isStreet } from '../model/block';
+import { assign, specFromSettings, type Result } from '../model/assign';
+import { makePage, tabs, fmt, delta, animate, openPop, closePop, legend, stripSwatch, live } from '../app/page';
 import { Life } from '../ui/life';
 import { C } from '../ui/basemap';
-import { at } from '../engine/geom';
+import { vehicle, person, bike, COL } from '../ui/draw';
+import { renderSection } from '../ui/section';
+import { at, type At } from '../engine/geom';
+import type { LivePanel } from '../ui/livepanel';
 
 interface Q { title: string; intro: string; scenarios: { id: string; name: string; desc: string; set: Partial<Record<StreetId, Partial<StreetSet>>> }[] }
 
 export function mountLanes(host: HTMLElement, B: Block) {
   const q = (B.cfg as unknown as { questions: { lanes: Q } }).questions.lanes;
   const TODAY = B.today, STREETS = B.streets;
-  let set = cloneSet(TODAY), sel: StreetId | null = null, scen = 'today', carScale = 1;
+  const LRT_ST = STREETS.find((st) => B.cfg.streets[st].lrt);
+  let set = cloneSet(TODAY), sel: StreetId = STREETS[0], scen = 'today', carScale = 1, note = '';
   const page = makePage(host, B, q, (seg) => stripsFor(B, set, seg));
   const life = new Life(B, (seg) => stripsFor(B, set, seg));
+  life.set = set;
   let base: Result, res: Result;
-  let popAt: [number, number] = [0, 0];
+  let popAt: [number, number] | null = null;
 
   const apply = (id: string) => {
-    scen = id; set = cloneSet(TODAY);
+    scen = id; set = cloneSet(TODAY); note = '';
     const sc = q.scenarios.find((s) => s.id === id);
     if (sc) for (const [st, v] of Object.entries(sc.set)) Object.assign(set[st as StreetId], v);
     recompute();
@@ -27,43 +32,64 @@ export function mountLanes(host: HTMLElement, B: Block) {
   function recompute() {
     base = assign(B, TODAY, specFromSettings(TODAY), { carScale });
     res = assign(B, set, specFromSettings(set), { carScale, base });
+    life.set = set;
     page.map.invalidate();
     life.setResult(res);
     tabs(page.tabs, [...q.scenarios, ...(scen === 'mine' ? [{ id: 'mine', name: 'שלי' }] : [])], scen, apply);
     page.what.textContent = q.scenarios.find((s) => s.id === scen)?.desc ?? 'השינויים שלכם. "היום" מחזיר להתחלה.';
-    renderKpi(); renderTiles();
-    if (sel && !page.pop.hidden) showPop(sel);
+    renderKpi(); renderBelow(); renderLegend(); resetCounter();
+    if (popAt && !page.pop.hidden) showPop(sel);
   }
   const changed = () => { scen = 'mine'; recompute(); };
 
   function renderKpi() {
-    const st = sel ?? STREETS[0], f = res.streets[st], f0 = base.streets[st], name = B.cfg.streets[st].name;
+    const st = sel, f = res.streets[st], f0 = base.streets[st], name = B.cfg.streets[st].name;
     const busT = res.buses.filter((b) => b.ok);
     const avgBus = busT.length ? busT.reduce((s, b) => s + b.time, 0) / busT.length / 60 : 0;
     const baseBus = base.buses.reduce((s, b) => s + b.time, 0) / base.buses.length / 60;
+    const L = LRT_ST ? res.lrt[LRT_ST] : undefined;
     page.kpi.innerHTML = `
-      <div class="good"><b>${fmt(f.road.act)}</b>אנשים בשעה בכביש של ${name}<small>ברכב, באוטובוס ובאופניים, מתוך ${fmt(f.road.cap)} שהכביש יכול להעביר. ${delta(f.road.cap, f0.road.cap, true)}</small></div>
+      <div class="good"><b>${fmt(f.road.act)}</b>אנשים בשעה בכביש של ${name}<small>ברכב, בתחבורה ציבורית ובאופניים, מתוך ${fmt(f.road.cap)} שהכביש יכול להעביר. ${delta(f.road.cap, f0.road.cap, true)}</small></div>
       <div class="${f.walk.over ? 'bad' : ''}"><b>${fmt(f.walk.act)}</b>הולכים בשעה על המדרכות<small>מדרכה ${fmt(f.walk.width, 1)} מ', יכולה להעביר ${fmt(f.walk.cap)} בנוחות. ${delta(f.walk.cap, f0.walk.cap, true)}</small></div>
       <div><b>${fmt(res.meanDelay)}</b>שניות המתנה לרכב בצמתים<small>${delta(res.meanDelay, base.meanDelay, false, ' ש\'')}</small></div>
-      <div><b>${busT.length < res.buses.length ? '—' : fmt(avgBus, 1)}</b>דקות לאוטובוס לחצות את האזור<small>${busT.length < res.buses.length ? `<span class="dr">${res.buses.length - busT.length} קווים בלי נתיב בכיוון שלהם</span>` : delta(avgBus, baseBus, false, ' דק\'', 1)}</small></div>`;
+      <div><b>${busT.length < res.buses.length ? '—' : fmt(avgBus, 1)}</b>דקות לאוטובוס לחצות את האזור<small>${busT.length < res.buses.length ? `<span class="dr">${res.buses.length - busT.length} קווים בלי נתיב בכיוון שלהם</span>` : delta(avgBus, baseBus, false, ' דק\'', 1)}</small></div>
+      ${L ? `<div class="${L.crowded ? 'bad' : 'good'}"><b>${fmt(L.riders.fwd + L.riders.back)}</b>נוסעים בשעה ב${L.name}<small>רכבת כל ${fmt(L.headway)} דקות, ${fmt(L.cap)} מקומות בשעה לכל כיוון. בתחנת ${B.cfg.streets[LRT_ST!].lrt!.station.name}: ${fmt(L.on)} עולים ו-${fmt(L.off)} יורדים.${L.crowded ? ' <span class="dr">צפוף: יש יותר נוסעים ממקומות.</span>' : ''}</small></div>` : ''}`;
   }
 
-  function renderTiles() {
+  function renderBelow() {
+    const c = B.cfg.streets[sel];
     page.below.innerHTML = `<div class="tiles5">${STREETS.map((st) => {
       const f = res.streets[st];
       return `<button class="t5 ${st === sel ? 'on' : ''}" data-st="${st}"><span class="n">${B.cfg.streets[st].name}</span>
         <span class="cap"><i style="width:${Math.min(100, (f.road.act / f.road.cap) * 100)}%"></i></span>
         <span class="v"><b>${fmt(f.road.act)}</b> מתוך ${fmt(f.road.cap)}</span></button>`;
-    }).join('')}</div><p class="muted small">אנשים בשעה בכביש (רכב, אוטובוס ואופניים): כמה עוברים בשעת שיא מתוך כמה שהכביש יכול להעביר. לחצו על רחוב, כאן או במפה, כדי לשנות אותו.</p>`;
-    page.below.querySelectorAll<HTMLButtonElement>('[data-st]').forEach((b) => (b.onclick = () => {
-      const st = b.dataset.st as StreetId, seg = B.bySt[st][Math.floor(B.bySt[st].length / 2)], q2 = at(seg.poly, seg.len / 2);
-      sel = st; popAt = [page.map.X(q2.x) / page.map.dpr, page.map.Y(q2.y) / page.map.dpr];
-      showPop(st); renderKpi(); renderTiles();
-    }));
+    }).join('')}</div>
+    <div class="xs-panel"><h3>החתך של ${c.name}</h3><p class="muted small">גררו רצועה הצידה כדי להזיז אותה, או את הידית הכחולה בקצה שלה כדי לשנות רוחב. המדרכה מקבלת את מה שנשאר.</p><div id="xs"></div></div>`;
+    page.below.querySelectorAll<HTMLButtonElement>('[data-st]').forEach((b) => (b.onclick = () => select(b.dataset.st as StreetId)));
+    drawSection();
+  }
+  function drawSection() {
+    const el = page.below.querySelector<HTMLElement>('#xs');
+    if (!el) return;
+    const c = B.cfg.streets[sel];
+    renderSection(el, c, set[sel], res.streets[sel], {
+      platform: !!set[sel].lrt,
+      onChange: (layout: Strip[], final: boolean) => {
+        set[sel].layout = layout;
+        if (final) { changed(); return; }
+        page.map.invalidate(); life.refresh();
+      },
+    });
+  }
+  function select(st: StreetId, at2?: [number, number]) {
+    sel = st;
+    const seg = B.bySt[st][Math.floor(B.bySt[st].length / 2)], q2 = at(seg.poly, seg.len / 2);
+    popAt = at2 ?? [page.map.X(q2.x) / page.map.dpr, page.map.Y(q2.y) / page.map.dpr];
+    showPop(st); renderKpi(); renderBelow(); resetCounter();
   }
 
   function showPop(st: StreetId) {
-    const c = B.cfg.streets[st], s = set[st], f = res.streets[st];
+    const c = B.cfg.streets[st], s = set[st];
     const ok = (patch: Partial<StreetSet>) => fits(c, { ...s, ...patch });
     const why = (patch: Partial<StreetSet>) => whyNot(c, { ...s, ...patch });
     const btn = (k: string, d: number, dis: boolean, title = '') => `<button data-k="${k}" data-d="${d}" ${dis ? `disabled title="${title}"` : ''}>${d > 0 ? '+' : '−'}</button>`;
@@ -73,14 +99,38 @@ export function mountLanes(host: HTMLElement, B: Block) {
         <span class="step">רכב ${btn(d, -1, n <= 0)}<b>${n}</b>${btn(d, 1, n >= 2 || !ok({ [d]: n + 1 }), why({ [d]: n + 1 }))}</span>
         <label class="chk"><input type="checkbox" data-b="${bk}" ${on ? 'checked' : ''} ${!on && !ok({ [bk]: true }) ? `disabled title="${why({ [bk]: true })}"` : ''}> נת"צ</label></div>`;
     };
-    openPop(page, popAt[0], popAt[1], `<h3>${c.name}</h3>
+    const L = c.lrt;
+    openPop(page, popAt![0], popAt![1], `<h3>${c.name}</h3>
       ${row('fwd')}${row('back')}
       <div class="prow"><label class="chk"><input type="checkbox" data-b="bike" ${s.bike ? 'checked' : ''} ${!s.bike && !ok({ bike: true }) ? `disabled title="${why({ bike: true })}"` : ''}> שביל אופניים</label>
         <span class="step">חניה ${btn('parking', -1, s.parking <= 0)}<b>${['אין', 'צד אחד', 'שני צדדים'][s.parking]}</b>${btn('parking', 1, s.parking >= 2 || !ok({ parking: s.parking + 1 }), why({ parking: s.parking + 1 }))}</span></div>
-      ${xsSvg(stripsOfSet(c, s), f)}
-      <p class="muted small">מדרכה ${fmt(sidewalk(c, s), 1)} מ' בכל צד${c.trees?.left || c.trees?.right ? ', ולידה רצועת העצים הקיימת (נשארת)' : ''}. מתחת לכל רצועה: כמה אנשים בשעה היא יכולה להעביר, וכמה עוברים בה בשעת שיא.</p>`);
-    page.pop.querySelectorAll<HTMLButtonElement>('button[data-k]').forEach((b) => (b.onclick = () => { const k = b.dataset.k as 'fwd' | 'back' | 'parking'; s[k] = Math.max(0, Math.min(2, s[k] + +b.dataset.d!)); changed(); }));
-    page.pop.querySelectorAll<HTMLInputElement>('input[data-b]').forEach((i) => (i.onchange = () => { (s[i.dataset.b as 'bike'] as boolean) = i.checked; changed(); }));
+      ${L ? `<div class="prow lrt"><label class="chk"><input type="checkbox" id="lrt" ${s.lrt ? 'checked' : ''}> רכבת קלה (${L.name})</label>
+        ${s.lrt ? `<label class="mini">רכבת כל <input type="range" id="hw" min="${L.headways[0]}" max="${L.headways[1]}" step="1" value="${s.lrtHeadway ?? L.headway}"><b id="hwv">${s.lrtHeadway ?? L.headway}</b> דק'</label>` : ''}</div>` : ''}
+      ${note ? `<p class="warn small">${note}</p>` : ''}
+      <p class="muted small">החתך המלא, עם הרוחבות והמספרים, מתחת למפה.</p>`);
+    page.pop.querySelectorAll<HTMLButtonElement>('button[data-k]').forEach((b) => (b.onclick = () => { const k = b.dataset.k as 'fwd' | 'back' | 'parking'; s[k] = Math.max(0, Math.min(2, s[k] + +b.dataset.d!)); note = ''; changed(); }));
+    page.pop.querySelectorAll<HTMLInputElement>('input[data-b]').forEach((i) => (i.onchange = () => { (s[i.dataset.b as 'bike'] as boolean) = i.checked; note = ''; changed(); }));
+    const lrt = page.pop.querySelector<HTMLInputElement>('#lrt');
+    if (lrt) lrt.onchange = () => {
+      s.lrt = lrt.checked; note = '';
+      if (s.lrt) {
+        // make room for the tracks and the platform: parking first, then bus lanes, then extra lanes
+        const gone: string[] = [];
+        const steps: [() => boolean, () => void, string][] = [
+          [() => s.parking > 0, () => { s.parking--; }, 'חניה'],
+          [() => s.busBack, () => { s.busBack = false; }, 'נת"צ'],
+          [() => s.busFwd, () => { s.busFwd = false; }, 'נת"צ'],
+          [() => s.fwd + s.back > 1 && s.back > 0, () => { s.back--; }, 'נתיב רכב'],
+          [() => s.fwd > 1, () => { s.fwd--; }, 'נתיב רכב'],
+          [() => s.bike, () => { s.bike = false; }, 'שביל אופניים'],
+        ];
+        for (const [can, act, what] of steps) { if (fits(c, s)) break; while (can() && !fits(c, s)) { act(); if (!gone.includes(what)) gone.push(what); } }
+        if (gone.length) note = `כדי לפנות מקום למסילות ולרציף הוסרו: ${gone.join(', ')}.`;
+      }
+      changed();
+    };
+    const hw = page.pop.querySelector<HTMLInputElement>('#hw');
+    if (hw) { hw.oninput = () => { page.pop.querySelector('#hwv')!.textContent = hw.value; }; hw.onchange = () => { s.lrtHeadway = +hw.value; changed(); }; }
   }
 
   // map: click a street to edit it
@@ -88,61 +138,106 @@ export function mountLanes(host: HTMLElement, B: Block) {
   cv.addEventListener('click', (e) => {
     const r = cv.getBoundingClientRect();
     const seg = page.map.hitSeg(e.clientX - r.left, e.clientY - r.top, (s) => isStreet(s));
-    if (!seg) { sel = null; closePop(page); renderKpi(); renderTiles(); return; }
-    sel = seg.street as StreetId; popAt = [e.clientX - r.left, e.clientY - r.top];
-    showPop(sel); renderKpi(); renderTiles();
+    if (!seg) { popAt = null; closePop(page); return; }
+    select(seg.street as StreetId, [e.clientX - r.left, e.clientY - r.top]);
   });
-  page.tools.innerHTML = `<span class="hint-chip">לחצו על רחוב כדי לשנות אותו</span>
-    <label class="mini">תנועה <input type="range" id="cs" min="0.6" max="1.4" step="0.05" value="1"><b id="csv">100%</b></label>`;
-  const cs = page.tools.querySelector<HTMLInputElement>('#cs')!;
-  cs.oninput = () => { page.tools.querySelector('#csv')!.textContent = `${Math.round(+cs.value * 100)}%`; };
-  cs.onchange = () => { carScale = +cs.value; life.carScale = carScale; recompute(); };
-  page.legend.innerHTML = `<span><i style="background:#2b2f36"></i>רכב</span><span><i style="background:#d93a2b"></i>אוטובוס</span><span><i style="background:#1f8a4c"></i>אופניים</span><span><i style="background:#3559c7"></i>הולך רגל</span><span><s style="background:${C.bus}"></s>נת"צ</span><span><s style="background:${C.planting}"></s>עצים</span>`;
+  page.hover = (w, px, py) => {
+    const seg = page.map.hitSeg(px, py, (s) => isStreet(s));
+    void w;
+    if (!seg) return null;
+    const f = res.streets[seg.street];
+    return { html: `<b>${B.cfg.streets[seg.street].name}</b>: ${fmt(f.road.act)} אנשים בשעה בכביש, ${fmt(f.walk.act)} על המדרכות. לחצו לשינוי.`, cursor: 'pointer' };
+  };
+  page.ctx.textContent = 'לחצו על רחוב במפה (או על אחד הכפתורים מתחת) כדי לשנות את הנתיבים שלו. הקו הכחול על הרחוב סופר את מי שעובר בו.';
+  const cs = document.createElement('label');
+  cs.className = 'mini'; cs.title = 'כמות התנועה שנכנסת לאזור, ביחס להנחה של שעת השיא';
+  cs.innerHTML = `תנועה <input type="range" min="0.6" max="1.4" step="0.05" value="1"><b>100%</b>`;
+  const csI = cs.querySelector('input')!;
+  csI.oninput = () => { cs.querySelector('b')!.textContent = `${Math.round(+csI.value * 100)}%`; };
+  csI.onchange = () => { carScale = +csI.value; life.carScale = carScale; recompute(); };
+  page.tools.appendChild(cs);
+
+  function renderLegend() {
+    const lrtOn = LRT_ST && set[LRT_ST].lrt;
+    legend(page, [
+      { label: 'רכב', draw: (c, w, h, k) => vehicle(c, w * 0.8, h / 2, 0, 4.5, 1.9, k, COL.car[0]) },
+      { label: 'אוטובוס', draw: (c, w, h, k) => vehicle(c, w * 0.95, h / 2, 0, 6.5, 2.4, k, COL.bus, 'bus') },
+      ...(lrtOn ? [{ label: 'רכבת קלה', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => vehicle(c, w * 0.95, h / 2, 0, 6.5, 2.5, k, COL.tram, 'tram') }] : []),
+      { label: 'אופניים', draw: (c, w, h, k) => bike(c, w * 0.7, h / 2, 0, k * 1.6) },
+      { label: 'הולך רגל', draw: (c, w, h) => person(c, w / 2, h / 2, h * 0.18, COL.ped) },
+      { label: 'נת"צ', draw: stripSwatch(C.bus) },
+      { label: 'שביל אופניים', draw: stripSwatch(C.bike) },
+      ...(LRT_ST ? [{ label: lrtOn ? 'מסילה ורציף' : 'תחנה מתוכננת', draw: lrtOn ? stripSwatch(C.lrt) : (c: CanvasRenderingContext2D, w: number, h: number) => { c.fillStyle = COL.tram; c.beginPath(); c.arc(w / 2, h / 2, h * 0.32, 0, Math.PI * 2); c.fill(); } }] : []),
+      { label: 'עצים', draw: stripSwatch(C.planting) },
+      { label: 'רמזור', draw: (c, w, h) => { c.fillStyle = '#d93a2b'; c.fillRect(w * 0.3, h * 0.2, w * 0.12, h * 0.6); c.fillStyle = '#2e9e5b'; c.fillRect(w * 0.58, h * 0.2, w * 0.12, h * 0.6); } },
+    ]);
+  }
+
+  // ---------- screenline counter on the selected street (illustration) ----------
+  let line: { p: At; half: number } | null = null, counted: { t: number; k: string }[] = [], startT = 0;
+  const last = new WeakMap<object, number>();
+  let panel: LivePanel | null = null;
+  function resetCounter() {
+    const segs = B.bySt[sel], seg = segs[Math.floor(segs.length / 2)];
+    const ss = stripsFor(B, set, seg);
+    line = { p: at(seg.poly, seg.len / 2), half: ss.reduce((a, x) => a + x.width, 0) / 2 };
+    counted = []; startT = page.sim.t || 1e-6;
+    const lrtOn = !!set[sel].lrt;
+    panel = live(page, [
+      { key: 'car', label: 'מכוניות בשעה', color: COL.car[0], plot: true },
+      { key: 'bus', label: 'אוטובוסים בשעה', color: COL.bus },
+      ...(lrtOn ? [{ key: 'tram', label: 'רכבות בשעה', color: COL.tram }] : []),
+      { key: 'bike', label: 'אופניים בשעה', color: COL.bike, plot: true },
+      { key: 'queue', label: 'עומדים בתור עכשיו', color: '#e0a100', plot: true },
+    ], `נספרים על הקו הכחול ב${B.cfg.streets[sel].name}, ומוכפלים לשעה. במודל: ${fmt(res.streets[sel].cars)} מכוניות ו-${fmt(res.streets[sel].bikes)} אופניים בשעה. בהתחלה המספרים קופצים, ואחרי כמה דקות במפה הם מתייצבים.`);
+  }
+  function count(simT: number) {
+    if (!line) return;
+    const { p, half } = line;
+    const side = (x: number, y: number) => { const dx = x - p.x, dy = y - p.y; if (Math.abs(-dx * p.dy + dy * p.dx) > half + 1) return NaN; return dx * p.dx + dy * p.dy; };
+    const see = (o: object, x: number, y: number, k: string) => {
+      const d = side(x, y), d0 = last.get(o);
+      last.set(o, d);
+      if (d0 !== undefined && !isNaN(d) && !isNaN(d0) && Math.sign(d) !== Math.sign(d0)) counted.push({ t: simT, k });
+    };
+    for (const v of life.traffic.vehs) { const q2 = at(v.legs[v.i].poly, v.s); see(v, q2.x, q2.y, v.kind); }
+    for (const r of life.riders.rs) { const q2 = at(r.poly, r.s); see(r, q2.x, q2.y, 'bike'); }
+  }
+  function rates(simT: number) {
+    const W0 = 10 * 60;
+    counted = counted.filter((c) => c.t > simT - W0);
+    const span = Math.max(60, Math.min(W0, simT - startT));
+    const n = (k: string) => (counted.filter((c) => c.k === k).length * 3600) / span;
+    return { car: n('car'), bus: n('bus'), tram: n('tram'), bike: n('bike'), queue: life.traffic.queued() };
+  }
+
   page.method.innerHTML = [
     'קיבולת, כמה אנשים בשעה רצועה יכולה להעביר:',
-    '• נתיב רכב: 1,800 מכוניות לשעת ירוק, כפול חלק הירוק ברמזור הקובע, כפול 1.25 נוסעים.',
-    '• נת"צ: 80 אוטובוסים בשעה כפול 60 נוסעים.',
+    '• נתיב רכב: 1,800 מכוניות לשעת ירוק, כפול חלק הירוק ברמזור הקובע, כפול 1.25 נוסעים. נתיב צר מ-3.2 מ\' מעביר מעט פחות (מקדם רוחב הנתיב של HCM), ורחב קצת יותר.',
+    '• נת"צ: 80 אוטובוסים בשעה כפול 60 נוסעים. נת"צ ליד חניה מאט את האוטובוס ב-7% (רכבים שנכנסים לחניה ויוצאים ממנה).',
     '• שביל אופניים: 2,000 לכיוון.',
     '• מדרכה: 33 הולכים לדקה לכל מטר רוחב נקי, הסף של רמת שירות C ב-HCM.',
+    ...(LRT_ST ? [(() => { const L = B.cfg.streets[LRT_ST].lrt!; return `• רכבת קלה (${L.name}): ${fmt(L.vehCap)} מקומות ברכבת, כפול מספר הרכבות בשעה. במרווח של ${L.headway} דקות עוברים ${fmt(L.load.fwd)} נוסעים צפונה ו-${fmt(L.load.back)} דרומה (הנחה). כשהמרווח גדל, ההמתנה הממוצעת (חצי מהמרווח) גדלה ופחות נוסעים בוחרים ברכבת: גמישות ${L.elasticity}. העולים והיורדים בתחנת ${L.station.name} (מיקום התחנה משכבת התחנות של העירייה) הולכים על המדרכות של בן יהודה וגורדון. הרכבת מקבלת עדיפות ברמזורים.`; })()] : []),
     'המספרים האלה דומים להשוואת "אנשים לנתיב" של NACTO.',
     'בפועל: כמה מכוניות עוברות לפי מודל התנועה (שיווי משקל, רמזורים לפי Webster, המתנה לפי HCM), נוסעי הקווים שעוברים ברחוב ומגיבים לזמן הנסיעה, אופניים והולכי רגל לפי הנחה לשעת שיא.',
+    'החתך: הסדר של הרצועות משפיע בעיקר על המראה, חוץ מנת"צ ליד חניה. הרוחב משפיע על הקיבולת של נתיב הרכב ועל רוחב המדרכה.',
     'עצים קיימים (שכבת חופות העצים של העירייה, 2024): בצד רחוב שיש בו שורת עצים נשארת רצועת שתילה של 1.5 מ\', ואי אפשר לתת אותה לנתיב.',
-    `כשהנסיעה ברכב מתארכת חלק מהנהגים מוותרים (גמישות ${B.cfg.assumptions.elasticity}). מכוניות, אוטובוסים, אופניים והולכים על המפה הם המחשה בלבד.`,
+    `כשהנסיעה ברכב מתארכת חלק מהנהגים מוותרים (גמישות ${B.cfg.assumptions.elasticity}). הרכבים על המפה והספירה על הקו הם הדמיה.`,
   ].map((x) => `<li>${x}</li>`).join('');
 
   apply('today');
   life.warm(45);
-  loop(host, (dt) => {
-    life.step(dt * 1.5);
-    page.map.drawBase();
-    if (sel) for (const seg of B.bySt[sel]) page.map.outline(seg, 'rgba(31,95,191,.9)');
-    life.draw(page.map);
+  animate(page, (dt) => { life.step(dt); count(page.sim.t); }, () => {
+    const m = page.map, c = m.ctx;
+    m.drawBase();
+    for (const seg of B.bySt[sel]) m.outline(seg, 'rgba(31,95,191,.55)');
+    life.draw(m);
+    life.drawSignals(m);
+    if (line) {
+      const { p, half } = line;
+      c.strokeStyle = '#1f5fbf'; c.lineWidth = 3 * m.dpr; c.setLineDash([5 * m.dpr, 3 * m.dpr]);
+      c.beginPath(); c.moveTo(m.X(p.x - p.dy * half), m.Y(p.y + p.dx * half)); c.lineTo(m.X(p.x + p.dy * half), m.Y(p.y - p.dx * half)); c.stroke(); c.setLineDash([]);
+    }
+    panel?.update(page.sim.t, rates(page.sim.t));
   });
-}
-
-/** Cross-section with capacity / actual people per hour under each strip. */
-export function xsSvg(ss: Strip[], f?: StreetFlows): string {
-  const tot = ss.reduce((a, s) => a + s.width, 0), W = 640, k = W / tot;
-  const NAMES: Record<string, string> = { sidewalk: 'מדרכה', lane: 'רכב', bus: 'נת"צ', bike: 'אופניים', parking: 'חניה', median: 'שדרה', planting: 'עצים' };
-  const sideIdx = [0, ss.length - 1];
-  const label = (s: Strip, i: number): [number, number] | null => {
-    if (!f) return null;
-    if (s.kind === 'sidewalk' && sideIdx.includes(i)) return [f.walk.cap / 2, f.walk.act / 2];
-    if (s.kind === 'lane' && s.dir && s.dir !== 'both') { const d = f.dir[s.dir]; const n = Math.max(1, d.lanes); return [d.car.cap / n, (d.car.act + (d.busLane ? 0 : d.bus.act)) / n]; }
-    if (s.kind === 'bus' && s.dir && s.dir !== 'both') { const d = f.dir[s.dir]; return [d.bus.cap, d.bus.act]; }
-    if (s.kind === 'bike') return [f.dir.fwd.bike.cap + f.dir.back.bike.cap, f.dir.fwd.bike.act + f.dir.back.bike.act];
-    return null;
-  };
-  let x = 0;
-  const parts = ss.map((s, i) => {
-    const cx = (x + s.width / 2) * k, lb = label(s, i), tall = s.kind === 'sidewalk' || s.kind === 'median' || s.kind === 'planting';
-    const r = `<g><rect x="${x * k}" y="${tall ? 26 : 34}" width="${Math.max(1, s.width * k - 1)}" height="${tall ? 56 : 48}" fill="${(C as Record<string, string>)[s.kind]}" stroke="#9aa0a8"/>
-      <text x="${cx}" y="18" class="xs-lbl" text-anchor="middle">${s.width * k > 34 ? NAMES[s.kind] : ''}</text>
-      ${s.dir ? `<text x="${cx}" y="64" class="xs-arrow" text-anchor="middle">${s.dir === 'both' ? '⇅' : s.dir === 'fwd' ? '↑' : '↓'}</text>` : ''}
-      <text x="${cx}" y="98" class="xs-w" text-anchor="middle">${s.width.toFixed(1)} מ'</text>
-      ${lb && s.width * k > 30 ? `<text x="${cx}" y="116" class="xs-cap" text-anchor="middle">${Math.round(lb[0]).toLocaleString('he-IL')}</text><text x="${cx}" y="132" class="xs-act" text-anchor="middle">${Math.round(lb[1]).toLocaleString('he-IL')}</text>` : ''}</g>`;
-    x += s.width;
-    return r;
-  });
-  return `<svg class="xs-svg" viewBox="0 0 ${W} 138" direction="ltr">${parts.join('')}</svg>${f ? '<div class="xs-key"><span class="c">קיבולת</span> / <span class="a">בפועל</span> (אנשים בשעה)</div>' : ''}`;
 }

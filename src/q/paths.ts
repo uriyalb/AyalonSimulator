@@ -4,7 +4,8 @@ import { mkPoly, at, type Pt } from '../engine/geom';
 import type { Block } from '../model/block';
 import { stripsFor } from '../model/block';
 import { baseGraph, evaluate, snap, routeWalk, gardenPolys, anchorTime, type Passage, type WalkResult } from '../model/walk';
-import { makePage, tabs, fmt, loop, openPop, closePop } from '../app/page';
+import { makePage, tabs, fmt, animate, legend, openPop, closePop } from '../app/page';
+import { person, COL } from '../ui/draw';
 import { Life } from '../ui/life';
 import { rand } from '../ui/particles';
 import { assign, specFromSettings } from '../model/assign';
@@ -45,8 +46,11 @@ export function mountPaths(host: HTMLElement, B: Block) {
   }
   function renderTools() {
     page.tools.innerHTML = drawing
-      ? `<span class="hint-chip">לחצו על המפה: נקודה ליד מדרכה, נקודות בין הבתים, נקודה ליד מדרכה אחרת</span><button class="primary" id="t-done" ${drawing.length < 2 ? 'disabled' : ''}>סיים</button><button id="t-cancel">בטל</button>`
-      : `<button class="primary" id="t-draw">+ צייר משעול</button>${passages.length ? '<button id="t-clear">מחק משעולים</button>' : ''}<span class="hint-chip">לחצו על בית כדי לראות את הדרך שלו</span>`;
+      ? `<button class="primary" id="t-done" ${drawing.length < 2 ? 'disabled' : ''}>סיים</button><button id="t-cancel">בטל</button>`
+      : `<button class="primary" id="t-draw">+ צייר משעול</button>${passages.length ? '<button id="t-clear">מחק משעולים</button>' : ''}`;
+    page.ctx.textContent = drawing
+      ? 'לחצו על המפה: נקודה ליד מדרכה, נקודות בין הבתים, ונקודה ליד מדרכה אחרת. לחיצה כפולה או "סיים" מסיימת.'
+      : 'לחצו על נקודה של בית כדי לראות את הדרך שלו לגינה ולתחנה. "צייר משעול" מוסיף מעבר בין הבתים.';
     const on = (id: string, f: () => void) => { const b = page.tools.querySelector<HTMLButtonElement>('#' + id); if (b) b.onclick = f; };
     on('t-draw', () => { drawing = []; focus = null; closePop(page); renderTools(); });
     on('t-done', finish);
@@ -87,7 +91,17 @@ export function mountPaths(host: HTMLElement, B: Block) {
   });
   cv.addEventListener('dblclick', () => { if (drawing) finish(); });
 
-  page.legend.innerHTML = `<span><i style="background:#2e9e5b"></i>עד דקה לגינה</span><span><i style="background:#e0a100"></i>1-2 דק'</span><span><i style="background:#e8590c"></i>יותר</span><span><s style="background:#e8590c"></s>משעול</span><span><i style="background:#3559c7"></i>הולך רגל</span>`;
+  const dot = (col: string) => (c: CanvasRenderingContext2D, w: number, h: number) => { c.fillStyle = col; c.beginPath(); c.arc(w / 2, h / 2, h * 0.22, 0, Math.PI * 2); c.fill(); };
+  legend(page, [
+    { label: 'בית: עד דקה לגינה', draw: dot('#2e9e5b') }, { label: '1-2 דקות', draw: dot('#e0a100') }, { label: 'יותר', draw: dot('#e8590c') },
+    { label: 'משעול', draw: (c, w, h) => { c.setLineDash([5, 3]); c.strokeStyle = '#e8590c'; c.lineWidth = h * 0.2; c.beginPath(); c.moveTo(2, h / 2); c.lineTo(w - 2, h / 2); c.stroke(); } },
+    { label: 'הולך רגל', draw: (c, w, h) => person(c, w / 2, h / 2, h * 0.18, COL.ped) },
+  ]);
+  page.hover = (w) => {
+    if (drawing) return { html: drawing.length ? 'לחצו להוסיף נקודה' : 'לחצו ליד מדרכה כדי להתחיל', cursor: 'crosshair' };
+    const i = res.doorAnchors.findIndex((a) => Math.hypot(a.p[0] - w[0], a.p[1] - w[1]) < 8);
+    return i >= 0 ? { html: `בית: ${fmt(res.garden[i] / 60, 1)} דק' לגינה. לחצו לראות את הדרך.`, cursor: 'pointer' } : null;
+  };
   page.method.innerHTML = [
     'רשת ההליכה: שתי המדרכות של כל רחוב, מעברי החצייה בצמתים והרחובות הפנימיים (גם שבילים להולכי רגל בלבד). משעול שמציירים מתחבר למדרכה הקרובה בשני קצותיו.',
     'מהירות הליכה 1.3 מ\' לשנייה. במעבר חצייה מרומזר מוסיפים את ההמתנה הממוצעת לירוק, כ-14 שניות. במעבר בלי רמזור 2 שניות.',
@@ -99,10 +113,13 @@ export function mountPaths(host: HTMLElement, B: Block) {
   apply('today');
   life.warm(40);
   let tt = 0;
-  loop(host, (dt0) => {
-    const dt = dt0 * 1.5, m = page.map, ctx = m.ctx;
+  animate(page, (dt) => {
     life.step(dt);
-    tt += dt0;
+    // the highlighted crossings run on screen time, whatever the speed
+    const real = dt / page.sim.speed;
+    tt += real;
+    for (const t of trips) t.t += real;
+    trips = trips.filter((t) => t.t < 3.4);
     if (tt > 3.5 && res.crossPts.length > 1) {
       tt = 0;
       const i = Math.floor(rand() * res.crossPts.length);
@@ -111,8 +128,8 @@ export function mountPaths(host: HTMLElement, B: Block) {
       const a = res.crossPts[i].a, b = res.crossPts[j].a;
       trips.push({ pts: routeWalk(res.wg.G, res.D, a, b, () => 1).pts, t: 0, label: `${fmt(anchorTime(res.wg.G, res.D, a, b) / 60, 1)} דק'` });
     }
-    for (const t of trips) t.t += dt0;
-    trips = trips.filter((t) => t.t < 3.4);
+  }, () => {
+    const m = page.map, ctx = m.ctx;
     m.drawBase();
     // garden
     ctx.strokeStyle = 'rgba(46,158,91,.9)'; ctx.lineWidth = 2.5 * m.dpr; for (const g of garden) { m.path(g, true); ctx.stroke(); }
@@ -139,6 +156,7 @@ export function mountPaths(host: HTMLElement, B: Block) {
       if (base.garden[i] - s >= 30 || base.bus[i] - res.bus[i] >= 30) { ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 1.5 * m.dpr; ctx.beginPath(); ctx.arc(m.X(a.p[0]), m.Y(a.p[1]), 6 * m.dpr, 0, Math.PI * 2); ctx.stroke(); }
     });
     life.draw(m);
+    life.drawSignals(m);
   });
   void mkPoly; void at;
 }

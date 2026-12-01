@@ -1,105 +1,311 @@
-// Question 2: directions on Hissin and Lev Avraham, and where the parking goes along the kerb.
-import { mkPoly, offset, reverse, at, distToPoly, type Pt, type Poly } from '../engine/geom';
+// Question 2: directions of the inner streets, where the parking goes along the kerb, and (where the block
+// has one configured) a public underground garage reached by ramps in the street.
+import { mkPoly, offset, at, distToPoly, cut, type Pt, type Poly } from '../engine/geom';
 import type { Block, Seg } from '../model/block';
 import { stripsFor, treeDots } from '../model/block';
-import { assign } from '../model/assign';
 import {
-  parking, points, pointName, todayModes, parkingSides, segsOf, pointOfSeg, defaultPaint, fitPaint, modeStrips, kerbOffset, specFor,
+  parking, points, pointName, todayModes, parkingSides, segsOf, pointOfSeg, defaultPaint, fitPaint, modeStrips, kerbOffset, effMode, rampOf,
   type Mode, type PointId, type ParkingResult, type Paint, type Side,
 } from '../model/parking';
-import { makePage, tabs, fmt, delta, loop } from '../app/page';
+import { evalGarage, garageCfg, defaultExits, garageWalk, streetCrossWait, walkNet, type Garage, type GarageEval, type GarageWalk, type Ramp, type RampType } from '../model/garage';
+import { makePage, tabs, fmt, delta, animate, legend, stripSwatch, live, modeSwitch, openPop, closePop } from '../app/page';
 import { Life } from '../ui/life';
-import { rand } from '../ui/particles';
+import { ParkLife, SPOT_LEN, BAY_W } from '../ui/parklife';
 import { C } from '../ui/basemap';
+import { vehicle, bay, stairs, person, COL } from '../ui/draw';
+import { snap, routeWalk } from '../model/walk';
 
-interface Q { title: string; intro: string; scenarios: { id: string; name: string; desc: string; modes: Record<PointId, Mode> }[] }
-const ARROW: Record<Mode, string> = { fwd: '→', back: '←', two: '⇄', none: '✕' };
+interface Scenario { id: string; name: string; desc: string; modes: Record<PointId, Mode>; garage?: Garage }
+interface Q { title: string; intro: string; scenarios: Scenario[] }
+type Tool = 'dir' | 'paint' | 'garage';
+const MODE_TXT: Record<Mode, string> = { fwd: 'חד-סטרי', back: 'חד-סטרי', two: 'דו-סטרי', none: 'סגור לרכב' };
+const TYPE_TXT: Record<RampType, string> = { in: 'כניסה', out: 'יציאה', two: 'כניסה ויציאה' };
 const END = 6, SPOT = 5.5;
 
 export function mountParking(host: HTMLElement, B: Block) {
   const q = (B.cfg as unknown as { questions: { parking: Q } }).questions.parking;
+  const GC = garageCfg(B);
   const trees = treeDots(B.raw);
   const TODAY = B.today, TODAY_MODES = todayModes(B), POINTS = points(B);
   let modes: Record<PointId, Mode> = { ...TODAY_MODES }, paint: Paint = defaultPaint(B, modes), scen = 'today', occ = 0.95;
-  let tool: 'dir' | 'paint' = 'dir';
+  let tool: Tool = 'dir';
+  let garage: Garage | null = null, selRamp = -1;
+  let ge: GarageEval = evalGarage(B, null, modes), gw: GarageWalk | null = null;
   const stripsOf = (seg: Seg) => { const p = pointOfSeg(B, seg); return p ? modeStrips(B, seg, modes[p], paint) : stripsFor(B, TODAY, seg); };
   const page = makePage(host, B, q, stripsOf);
   const life = new Life(B, stripsOf);
   life.carScale = 0.6;
-  let base: ParkingResult, res: ParkingResult;
-  let msg = '';
+  const park = new ParkLife(B, life);
+  let base: ParkingResult, res: ParkingResult, waitBase = 0, wait = 0;
+  let msg = '', hiPoint: PointId | null = null;
 
-  const apply = (id: string) => { scen = id; modes = { ...TODAY_MODES, ...(q.scenarios.find((s) => s.id === id)?.modes ?? {}) }; paint = defaultPaint(B, modes); recompute(); };
+  const apply = (id: string) => {
+    scen = id;
+    const sc = q.scenarios.find((s) => s.id === id);
+    modes = { ...TODAY_MODES, ...(sc?.modes ?? {}) };
+    garage = sc?.garage ? JSON.parse(JSON.stringify(sc.garage)) : null;
+    selRamp = -1; closePop(page);
+    ge = evalGarage(B, garage, modes);
+    paint = defaultPaint(B, modes);
+    recompute();
+  };
   function recompute() {
-    paint = fitPaint(B, modes, paint);
+    // today, without a garage
+    evalGarage(B, null, TODAY_MODES);
     base = parking(B, TODAY_MODES, occ, defaultPaint(B, TODAY_MODES), trees);
-    res = parking(B, modes, occ, paint, trees);
-    life.setResult(assign(B, TODAY, specFor(B, modes)));
+    // the current layout (the garage's ramps change the strips of their segments)
+    ge = evalGarage(B, garage, modes);
+    paint = fitPaint(B, modes, paint);
+    res = parking(B, modes, occ, paint, trees, ge);
+    waitBase = GC ? streetCrossWait(B, base.traffic) : 0;
+    wait = GC ? streetCrossWait(B, res.traffic) : 0;
+    if (garage && ge.active) {
+      if (!garage.exits?.length) garage.exits = defaultExits(B, ge);
+      gw = garageWalk(B, ge, garage.exits, B.cfg.assumptions.carOcc);
+    } else gw = null;
+    park.garage.cap = ge.active ? garage!.spaces : 0;
+    park.garage.occ = Math.min(park.garage.cap, park.garage.occ || Math.round(park.garage.cap * 0.85));
+    life.setResult(res.traffic);
     page.map.invalidate();
+    park.rebuild(res, modes, res.occ);
     tabs(page.tabs, [...q.scenarios, ...(scen === 'mine' ? [{ id: 'mine', name: 'שלי' }] : [])], scen, apply);
-    page.what.textContent = q.scenarios.find((s) => s.id === scen)?.desc ?? 'הכיוונים והחניות שקבעתם.';
-    renderKpi(); renderTools(); renderChips(); buildSpaces();
+    page.what.textContent = q.scenarios.find((s) => s.id === scen)?.desc ?? 'הכיוונים, החניות והחניון שקבעתם.';
+    renderKpi(); renderTools(); renderChips(); renderLegend(); setLive();
+    if (selRamp >= 0 && garage?.ramps[selRamp]) showRamp(selRamp);
   }
   const changed = () => { scen = 'mine'; recompute(); };
 
   function renderKpi() {
-    page.kpi.innerHTML = `
-      <div class="good"><b>${fmt(res.spots)}</b>חניות ברחובות הפנימיים<small>${delta(res.spots, base.spots, true)}</small></div>
-      <div><b>${fmt(res.cruise)} מ'</b>נסיעה ממוצעת עד שמוצאים חניה<small>כ-${fmt(res.cruiseTime / 60, 1)} דקות. ${delta(res.cruise, base.cruise, false, ' מ\'')}</small></div>
-      <div class="${res.through > base.through * 1.2 + 10 ? 'bad' : ''}"><b>${fmt(res.through)}</b>מכוניות בשעה שמקצרות דרך הרחובות הפנימיים<small>${delta(res.through, base.through, false)}</small></div>
-      <div class="${res.singleEntry ? 'bad' : ''}"><b>${res.singleEntry}</b>קטעים שנכנסים אליהם רק מכניסה אחת<small>מתוך ${B.cfg.arms.filter((a) => a.dir !== 'out').length} כניסות לאזור</small></div>`;
+    const kerb = `<div class="good"><b>${fmt(res.spots + (ge.active ? garage!.spaces : 0))}</b>${ge.active ? 'מקומות חניה (ברחוב ובחניון)' : 'חניות ברחובות הפנימיים'}<small>${ge.active ? `${fmt(res.spots)} ברחוב ו-${fmt(garage!.spaces)} בחניון. ` : ''}${delta(res.spots + (ge.active ? garage!.spaces : 0), base.spots, true)}</small></div>`;
+    const cruise = `<div><b>${fmt(res.cruise)} מ'</b>נסיעה ממוצעת עד שמוצאים חניה ברחוב<small>כ-${fmt(res.cruiseTime / 60, 1)} דקות. ${delta(res.cruise, base.cruise, false, ' מ\'')}</small></div>`;
+    if (ge.active && gw) {
+      page.kpi.innerHTML = kerb + cruise + `
+        <div class="${ge.queue ? 'bad' : ''}"><b>${fmt(ge.induced)}</b>נסיעות רכב חדשות בשעה (ביקוש מושרה)<small>${fmt(ge.entries)} נכנסים ו-${fmt(ge.exits)} יוצאים בשעה. ביחזקאל עד ${fmt(res.innerCars)} מכוניות בשעה (היום ${fmt(base.innerCars)}).${ge.queue ? ` <span class="dr">הרמפה מקבלת רק ${fmt(ge.rampCap)} בשעה: נוצר תור ברחוב.</span>` : ''}</small></div>
+        <div><b>${fmt(gw.toHome, 1)} דק'</b>הליכה מהמדרגות של החניון הביתה<small>${fmt(gw.people)} הולכים בשעה. לחצות את יחזקאל: ${fmt(wait)} שניות המתנה (היום ${fmt(waitBase)}).</small></div>`;
+    } else {
+      page.kpi.innerHTML = kerb + cruise + `
+        <div class="${res.through > base.through * 1.2 + 10 ? 'bad' : ''}"><b>${fmt(res.through)}</b>מכוניות בשעה שמקצרות דרך הרחובות הפנימיים<small>${delta(res.through, base.through, false)}</small></div>
+        <div class="${res.singleEntry ? 'bad' : ''}"><b>${res.singleEntry}</b>קטעים שנכנסים אליהם רק מכניסה אחת<small>מתוך ${B.cfg.arms.filter((a) => a.dir !== 'out').length} כניסות לאזור</small></div>`;
+    }
   }
   function renderTools() {
-    page.tools.innerHTML = `<span class="segc"><button data-t="dir" class="${tool === 'dir' ? 'on' : ''}">כיוון</button><button data-t="paint" class="${tool === 'paint' ? 'on' : ''}">חניה</button></span>
-      <span class="hint-chip">${tool === 'dir' ? 'לחצו על עיגול בקטע כדי להחליף כיוון' : 'גררו לאורך שפת המדרכה כדי להוסיף או למחוק חניה'}</span>
-      <label class="mini">תפוסה <input type="range" id="occ" min="0.85" max="0.99" step="0.01" value="${occ}"><b id="occv">${Math.round(occ * 100)}%</b></label>
-      ${msg ? `<span class="hint-chip warn">${msg}</span>` : ''}`;
-    page.tools.querySelectorAll<HTMLButtonElement>('[data-t]').forEach((b) => (b.onclick = () => { tool = b.dataset.t as 'dir'; msg = ''; renderTools(); }));
-    const o = page.tools.querySelector<HTMLInputElement>('#occ')!;
-    o.oninput = () => { page.tools.querySelector('#occv')!.textContent = `${Math.round(+o.value * 100)}%`; };
-    o.onchange = () => { occ = +o.value; recompute(); };
+    const items: { id: Tool; label: string; icon: string }[] = [{ id: 'dir', label: 'כיוון', icon: '⇄' }, { id: 'paint', label: 'חניה', icon: 'P' }];
+    if (GC) items.push({ id: 'garage', label: 'חניון', icon: '↧' });
+    modeSwitch(page.tools, items, tool, (id) => { tool = id as Tool; msg = ''; selRamp = -1; closePop(page); renderTools(); renderLegend(); });
+    const o = document.createElement('label');
+    o.className = 'mini'; o.title = 'כמה מהחניות ברחוב תפוסות בשעת השיא (הנחה)';
+    o.innerHTML = `תפוסה <input type="range" min="0.85" max="0.99" step="0.01" value="${occ}"><b>${Math.round(occ * 100)}%</b>`;
+    const inp = o.querySelector('input')!;
+    inp.oninput = () => { o.querySelector('b')!.textContent = `${Math.round(+inp.value * 100)}%`; };
+    inp.onchange = () => { occ = +inp.value; recompute(); };
+    page.tools.appendChild(o);
+    const ctx = {
+      dir: 'לחצו על חץ ברחוב כדי להחליף את כיוון הנסיעה בקטע: חד-סטרי, הפוך, דו-סטרי או סגור לרכב.',
+      paint: 'גררו לאורך שפת המדרכה (הקו המקווקו) כדי לצייר חניה. גרירה על חניה קיימת מוחקת אותה.',
+      garage: garage?.ramps.length ? 'לחצו על רמפה כדי לשנות אותה, גררו את הקצוות שלה או את המדרגות. גרירה חדשה לאורך יחזקאל מוסיפה רמפה.' : 'גררו לאורך יחזקאל בכיוון הנסיעה כדי לצייר רמפה לחניון תת-קרקעי (30 עד 70 מטר).',
+    }[tool];
+    page.ctx.innerHTML = `${ctx}${msg ? ` <span class="warn">${msg}</span>` : ''}${ge.msg && tool === 'garage' ? ` <span class="warn">${ge.msg}</span>` : ''}`;
   }
   function renderChips() {
-    page.below.innerHTML = `<div class="chips">${res.perPoint.map((x, i) => `<span class="chip"><span class="badge">${i + 1}</span>${pointName(B, x.id)} · ${ARROW[modes[x.id]]} · ${x.spots} חניות${x.spots ? ` · ${x.reach === B.cfg.arms.filter((a) => a.dir !== 'out').length ? 'מכל הכניסות' : `מ-${x.reach} כניסות`}` : ''}</span>`).join('')}</div>`;
+    const nIn = B.cfg.arms.filter((a) => a.dir !== 'out').length;
+    page.below.innerHTML = `<div class="chips">${res.perPoint.map((x) => {
+      const segs = segsOf(B, x.id), m = effMode(B, segs[0], modes[x.id]);
+      return `<span class="chip" data-p="${x.id}"><b>${pointName(B, x.id)}</b>${MODE_TXT[m]} · ${x.spots} חניות${x.spots ? ` · ${x.reach === nIn ? 'מכל הכניסות' : `מ-${x.reach} כניסות`}` : ''}</span>`;
+    }).join('')}</div>`;
+    page.below.querySelectorAll<HTMLElement>('[data-p]').forEach((el) => {
+      el.onmouseenter = () => { hiPoint = el.dataset.p!; };
+      el.onmouseleave = () => { hiPoint = null; };
+    });
+  }
+  function renderLegend() {
+    const items = [
+      { label: 'מחפש חניה', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => vehicle(c, w * 0.85, h / 2, 0, 4.5, 1.9, k, COL.search, 'car', 1, 'rgba(232,89,12,.3)') },
+      { label: 'עובר בדרך', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => vehicle(c, w * 0.8, h / 2, 0, 4.5, 1.9, k, COL.car[0]) },
+      { label: 'ויתר', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => vehicle(c, w * 0.8, h / 2, 0, 4.5, 1.9, k, COL.gaveup) },
+      { label: 'חניה פנויה', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => bay(c, w / 2, h / 2, 0, 5, 2, k, false) },
+      { label: 'חניה תפוסה', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => bay(c, w / 2, h / 2, 0, 5, 2, k, true) },
+      { label: 'עצים', draw: stripSwatch(C.planting) },
+    ];
+    if (GC && (tool === 'garage' || garage)) items.push(
+      { label: 'רמפה לחניון', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, w, 0); g.addColorStop(0, '#9aa0a8'); g.addColorStop(1, '#2b2f36'); c.fillStyle = g; c.fillRect(2, h * 0.2, w - 4, h * 0.6); } },
+      { label: 'מדרגות לחניון', draw: (c, w, h) => stairs(c, w / 2, h / 2, h * 0.38) },
+      { label: 'הולכים מהחניון', draw: (c, w, h) => { c.strokeStyle = 'rgba(232,89,12,.45)'; c.lineWidth = h * 0.35; c.beginPath(); c.moveTo(2, h / 2); c.lineTo(w - 2, h / 2); c.stroke(); person(c, w / 2, h / 2, h * 0.16, COL.ped); } },
+    );
+    legend(page, items);
+  }
+  let panel: ReturnType<typeof live> | null = null, panelSig = '';
+  function setLive() {
+    const series = [
+      { key: 'parked', label: 'חונות עכשיו', color: COL.parked },
+      { key: 'searching', label: 'מחפשות חניה', color: COL.search, plot: true },
+      { key: 'free', label: 'חניות פנויות', color: COL.free, plot: true },
+      { key: 'gaveUp', label: 'ויתרו מ-08:00', color: COL.gaveup },
+      ...(ge.active ? [{ key: 'garage', label: `בחניון (מתוך ${fmt(garage!.spaces)})`, color: COL.garage }] : []),
+    ];
+    const sig = series.map((s) => s.key + s.label).join();
+    if (sig === panelSig && panel) return;
+    panelSig = sig;
+    panel = live(page, series, 'הדמיה: מכוניות מגיעות, מחפשות, חונות ועוזבות. המספרים שמתחת מחושבים במודל.');
+  }
+
+  // ---------- garage ramps ----------
+  const gsegs = (): Seg[] => (GC?.segs ?? []).map((id) => B.byId.get(id)!).filter(Boolean);
+  function showRamp(i: number) {
+    const r = ge.ramps[i];
+    if (!r || !garage) return;
+    const q2 = at(r.line, r.line.len / 2), px = page.map.X(q2.x) / page.map.dpr, py = page.map.Y(q2.y) / page.map.dpr;
+    const [mn, mx, st] = GC!.spaces;
+    openPop(page, px, py, `<h3>חניון ציבורי מתחת ליחזקאל</h3>
+      <label class="slider">מקומות בחניון: <b id="g-n">${fmt(garage.spaces)}</b><input type="range" id="g-sp" min="${mn}" max="${mx}" step="${st}" value="${garage.spaces}"></label>
+      <div class="prow"><span class="pl">רמפה ${i + 1}</span><span class="segc">${(['in', 'out', 'two'] as RampType[]).map((t) => `<button data-t="${t}" class="${r.ramp.type === t ? 'on' : ''}">${TYPE_TXT[t]}</button>`).join('')}</span>
+        <button id="g-flip" title="הפוך את כיוון הנסיעה ברמפה">⇄ כיוון</button><button id="g-del" class="danger" title="מחק את הרמפה">מחק</button></div>
+      <p class="${r.ok ? 'muted' : 'warn'} small">${r.msg || (r.closes ? '' : `ליד הרמפה נשאר נתיב ${MODE_TXT[r.surface]}. רוחב הרמפה ${fmt(r.w, 1)} מ'.`)}</p>`);
+    const sp = page.pop.querySelector<HTMLInputElement>('#g-sp')!;
+    sp.oninput = () => { page.pop.querySelector('#g-n')!.textContent = fmt(+sp.value); };
+    sp.onchange = () => { garage!.spaces = +sp.value; changed(); };
+    page.pop.querySelectorAll<HTMLButtonElement>('[data-t]').forEach((b) => (b.onclick = () => { garage!.ramps[i].type = b.dataset.t as RampType; changed(); }));
+    page.pop.querySelector<HTMLButtonElement>('#g-flip')!.onclick = () => { const x = garage!.ramps[i]; [x.s0, x.s1] = [x.s1, x.s0]; changed(); };
+    page.pop.querySelector<HTMLButtonElement>('#g-del')!.onclick = () => { garage!.ramps.splice(i, 1); if (!garage!.ramps.length) garage = null; selRamp = -1; closePop(page); changed(); };
+    page.pop.querySelector<HTMLButtonElement>('.x')!.onclick = () => { selRamp = -1; closePop(page); };
+  }
+  /** Keep a ramp inside its segment and between the allowed lengths, in its drawing direction. */
+  function clampRamp(r: Ramp, seg: Seg): Ramp {
+    const dirn = r.s1 >= r.s0 ? 1 : -1;
+    let len = Math.abs(r.s1 - r.s0);
+    len = Math.max(GC!.minLen, Math.min(GC!.maxLen, len, seg.len - 2 * END));
+    let s0 = Math.max(END, Math.min(seg.len - END, r.s0));
+    let s1 = s0 + dirn * len;
+    if (s1 > seg.len - END) { s1 = seg.len - END; s0 = s1 - len; }
+    if (s1 < END) { s1 = END; s0 = s1 + len; }
+    return { ...r, s0, s1 };
   }
 
   // ---------- map interaction ----------
-  const mid = (id: PointId): Pt => { const segs = segsOf(B, id); const seg = segs.length > 1 ? segs[0] : segs[0]; const q2 = at(seg.poly, segs.length > 1 ? seg.len * 0.75 : seg.len / 2); return [q2.x, q2.y]; };
+  const mid = (id: PointId): Pt => { const segs = segsOf(B, id); const seg = segs[0]; const q2 = at(seg.poly, segs.length > 1 ? seg.len * 0.75 : seg.len / 2); return [q2.x, q2.y]; };
   const allowed = (id: PointId) => (['fwd', 'back', 'two', 'none'] as Mode[]).filter((m) => segsOf(B, id).every((s) => parkingSides(B, s, m) !== null));
   const kerbLine = (seg: Seg, side: Side): Poly => mkPoly(offset(seg.poly.pts, kerbOffset(B, seg, modes[pointOfSeg(B, seg)!], side)));
   const cv = page.map.cv;
+  const px2m = (px: number) => (px * page.map.dpr) / page.map.scale;
   let drag: { seg: Seg; side: Side; s0: number; s1: number; erase: boolean } | null = null;
+  let rdrag: { kind: 'new' | 's0' | 's1' | 'exit'; i: number; seg?: Seg; s0: number; s1: number; moved: boolean } | null = null;
   const world = (e: PointerEvent) => { const r = cv.getBoundingClientRect(); return page.map.toWorld(e.clientX - r.left, e.clientY - r.top); };
   const nearestKerb = (w: Pt) => {
     let best: { seg: Seg; side: Side; s: number; d: number } | null = null;
     for (const id of POINTS) for (const seg of segsOf(B, id)) {
-      if (modes[id] === 'none') continue;
+      if (effMode(B, seg, modes[id]) === 'none' && !(parkingSides(B, seg, modes[id]) ?? 0)) continue;
       for (const side of ['L', 'R'] as Side[]) { const r = distToPoly(kerbLine(seg, side), w[0], w[1]); if (r.d < 4 && (!best || r.d < best.d)) best = { seg, side, s: r.s, d: r.d }; }
     }
     return best;
   };
+  const pointAt = (w: Pt): PointId | null => { for (const id of POINTS) { const p = mid(id); if (Math.hypot(p[0] - w[0], p[1] - w[1]) < px2m(16)) return id; } return null; };
+  const handleAt = (w: Pt) => {
+    for (let i = 0; i < ge.ramps.length; i++) for (const end of ['s0', 's1'] as const) {
+      const r = ge.ramps[i], q2 = at(r.line, end === 's0' ? 0 : r.line.len);
+      if (Math.hypot(q2.x - w[0], q2.y - w[1]) < px2m(12)) return { i, end };
+    }
+    return null;
+  };
+  const exitAt = (w: Pt) => (garage?.exits ?? []).findIndex((p) => Math.hypot(p[0] - w[0], p[1] - w[1]) < px2m(12));
+  const rampAt = (w: Pt) => ge.ramps.findIndex((r) => distToPoly(r.line, w[0], w[1]).d < r.w / 2 + px2m(4));
+  const gsegAt = (w: Pt) => { let best: { seg: Seg; s: number; d: number } | null = null; for (const seg of gsegs()) { const r = distToPoly(seg.poly, w[0], w[1]); if (r.d < 7 && (!best || r.d < best.d)) best = { seg, s: r.s, d: r.d }; } return best; };
+  const bayAt = (w: Pt) => park.bays.find((b) => Math.hypot(b.p[0] - w[0], b.p[1] - w[1]) < 2.8);
+
+  page.hover = (w) => {
+    if (tool === 'dir') {
+      const id = pointAt(w);
+      if (id) { const m = effMode(B, segsOf(B, id)[0], modes[id]); return { html: `<b>${pointName(B, id)}</b>: ${MODE_TXT[m]}${m === 'fwd' || m === 'back' ? ` (${dirWord(id)})` : ''}. לחצו להחלפה.`, cursor: 'pointer' }; }
+    }
+    if (tool === 'paint') { const k = nearestKerb(w); if (k) return { html: 'גררו כדי לצייר חניה כאן', cursor: 'crosshair' }; }
+    if (tool === 'garage') {
+      if (exitAt(w) >= 0) return { html: 'מדרגות לחניון. גררו להזזה.', cursor: 'grab' };
+      if (handleAt(w)) return { html: 'גררו כדי לשנות את אורך הרמפה', cursor: 'ew-resize' };
+      const ri = rampAt(w);
+      if (ri >= 0) { const r = ge.ramps[ri]; return { html: `<b>רמפת ${TYPE_TXT[r.ramp.type]}</b> לחניון. ${r.ok ? 'לחצו לעריכה.' : r.msg}`, cursor: 'pointer' }; }
+      if (gsegAt(w)) return { html: 'גררו לאורך הרחוב, בכיוון הנסיעה, כדי לצייר רמפה', cursor: 'crosshair' };
+    }
+    const b = bayAt(w);
+    if (b) return { html: b.occ ? 'חניה תפוסה' : 'חניה פנויה' };
+    if (garage?.exits?.length && exitAt(w) >= 0) return { html: 'מדרגות לחניון' };
+    return null;
+  };
+  function dirWord(id: PointId): string {
+    const seg = segsOf(B, id)[0], q2 = at(seg.poly, seg.len / 2), m = effMode(B, seg, modes[id]);
+    let ang = Math.atan2(q2.dy, q2.dx) * 180 / Math.PI; if (m === 'back') ang += 180;
+    ang = ((ang % 360) + 360) % 360;
+    return ['מזרחה', 'צפון-מזרחה', 'צפונה', 'צפון-מערבה', 'מערבה', 'דרום-מערבה', 'דרומה', 'דרום-מזרחה'][Math.round(ang / 45) % 8];
+  }
+
   cv.addEventListener('pointerdown', (e) => {
     const w = world(e);
     if (tool === 'dir') {
-      for (const id of POINTS) {
-        const p = mid(id);
-        if (Math.hypot(p[0] - w[0], p[1] - w[1]) * page.map.scale / page.map.dpr < 16) {
-          const al = allowed(id), i = al.indexOf(modes[id]);
-          modes = { ...modes, [id]: al[(i + 1) % al.length] };
-          for (const seg of segsOf(B, id)) { const n = parkingSides(B, seg, modes[id]) ?? 0; const x = paint[seg.id]; if (n >= 1 && !x.L.length && !x.R.length) x.R = [[END, seg.len - END]]; if (n >= 2 && !x.L.length) x.L = [[END, seg.len - END]]; }
-          msg = ''; changed(); return;
+      const id = pointAt(w);
+      if (id) {
+        const al = allowed(id), i = al.indexOf(modes[id]);
+        modes = { ...modes, [id]: al[(i + 1) % al.length] };
+        for (const seg of segsOf(B, id)) { const n = parkingSides(B, seg, modes[id]) ?? 0; const x = paint[seg.id]; if (n >= 1 && !x.L.length && !x.R.length) x.R = [[END, seg.len - END]]; if (n >= 2 && !x.L.length) x.L = [[END, seg.len - END]]; }
+        msg = ''; changed();
+      }
+      return;
+    }
+    if (tool === 'garage') {
+      const ex = exitAt(w);
+      if (ex >= 0) { rdrag = { kind: 'exit', i: ex, s0: 0, s1: 0, moved: false }; }
+      else {
+        const h = handleAt(w);
+        if (h) { const r = garage!.ramps[h.i]; rdrag = { kind: h.end, i: h.i, seg: B.byId.get(r.seg), s0: r.s0, s1: r.s1, moved: false }; }
+        else {
+          const ri = rampAt(w);
+          if (ri >= 0) { selRamp = ri; showRamp(ri); return; }
+          const g = gsegAt(w);
+          if (!g) return;
+          rdrag = { kind: 'new', i: -1, seg: g.seg, s0: g.s, s1: g.s, moved: false };
         }
       }
+      page.dragging = true; cv.setPointerCapture(e.pointerId);
       return;
     }
     const k = nearestKerb(w);
     if (!k) return;
     const has = (paint[k.seg.id]?.[k.side] ?? []).some(([a, b]) => k.s >= a && k.s <= b);
     drag = { seg: k.seg, side: k.side, s0: k.s, s1: k.s, erase: has };
-    cv.setPointerCapture(e.pointerId);
+    page.dragging = true; cv.setPointerCapture(e.pointerId);
   });
-  cv.addEventListener('pointermove', (e) => { if (!drag) return; const r = distToPoly(kerbLine(drag.seg, drag.side), ...world(e)); drag.s1 = r.s; });
+  cv.addEventListener('pointermove', (e) => {
+    if (drag) { const r = distToPoly(kerbLine(drag.seg, drag.side), ...world(e)); drag.s1 = r.s; }
+    if (rdrag) {
+      const w = world(e);
+      rdrag.moved = true;
+      if (rdrag.kind === 'exit') { garage!.exits![rdrag.i] = w; return; }
+      const s = distToPoly(rdrag.seg!.poly, w[0], w[1]).s;
+      if (rdrag.kind === 's0') rdrag.s0 = s; else rdrag.s1 = s;
+    }
+  });
   cv.addEventListener('pointerup', () => {
+    page.dragging = false;
+    if (rdrag) {
+      const d = rdrag; rdrag = null;
+      if (d.kind === 'exit') {
+        const { G } = walkNet(B), a = snap(G, garage!.exits![d.i], ['sidewalk', 'lev']);
+        if (a) garage!.exits![d.i] = a.p;
+        changed(); return;
+      }
+      if (d.kind === 'new') {
+        if (Math.abs(d.s1 - d.s0) < 3) return; // a click, not a drag
+        if (!garage) garage = { spaces: GC!.spaces[3], ramps: [] };
+        // a second ramp complements the first (entry -> exit); a ramp on the same segment replaces it
+        const same = garage.ramps.findIndex((r) => r.seg === d.seg!.id);
+        const type: RampType = garage.ramps.length && same < 0 ? (garage.ramps[0].type === 'in' ? 'out' : garage.ramps[0].type === 'out' ? 'in' : 'two') : 'in';
+        const r = clampRamp({ seg: d.seg!.id, s0: d.s0, s1: d.s1, type: same >= 0 ? garage.ramps[same].type : type }, d.seg!);
+        if (same >= 0) garage.ramps[same] = r; else if (garage.ramps.length >= 2) garage.ramps[1] = r; else garage.ramps.push(r);
+        selRamp = same >= 0 ? same : Math.min(1, garage.ramps.length - 1);
+        garage.exits = undefined;
+      } else {
+        const r = garage!.ramps[d.i];
+        garage!.ramps[d.i] = clampRamp({ ...r, s0: d.s0, s1: d.s1 }, d.seg!);
+        selRamp = d.i;
+      }
+      changed(); return;
+    }
     if (!drag) return;
     const { seg, side, erase } = drag;
     let a = Math.min(drag.s0, drag.s1), b = Math.max(drag.s0, drag.s1);
@@ -117,98 +323,136 @@ export function mountParking(host: HTMLElement, B: Block) {
     changed();
   });
 
-  // ---------- live parking spaces and cars looking for one ----------
-  let spaces: { p: Pt; dx: number; dy: number; occ: boolean }[] = [];
-  let cruisers: { poly: Poly; s: number; ev: { s: number; i: number }[] }[] = [];
-  const tourPolys: { poly: Poly; ev: { s: number; i: number }[] }[] = [];
-  function buildSpaces() {
-    spaces = []; tourPolys.length = 0; cruisers = [];
-    const idx = new Map<string, number>();
-    for (const [seg, list] of res.spaces) {
-      const id = pointOfSeg(B, seg)!;
-      for (const sp of list) {
-        const line = mkPoly(offset(seg.poly.pts, kerbOffset(B, seg, modes[id], sp.side)));
-        const q2 = at(line, sp.s);
-        idx.set(`${seg.id}:${sp.side}:${sp.s.toFixed(1)}`, spaces.length);
-        spaces.push({ p: [q2.x, q2.y], dx: q2.dx, dy: q2.dy, occ: rand() < occ });
+  // ---------- garage pieces on the map ----------
+  life.onCar = (r, v) => {
+    if (r.d === 'GAR') { v.col = COL.garage; v.onEnd = () => { park.garage.occ = Math.min(park.garage.cap, park.garage.occ + 1); }; }
+    if (r.o === 'GAR') { v.col = COL.garage; park.garage.occ = Math.max(0, park.garage.occ - 1); }
+  };
+  function drawRamps() {
+    const m = page.map, c = m.ctx;
+    for (const [i, r] of ge.ramps.entries()) {
+      const L = r.line.len, n = Math.max(6, Math.round(L / 3));
+      for (let k = 0; k < n; k++) {
+        // darker toward the bottom of the ramp (cars drive s0 -> s1; an exit climbs, so the dark end is at s0)
+        const t = (k + 0.5) / n, depth = r.ramp.type === 'out' ? 1 - t : r.ramp.type === 'two' ? t : t;
+        const pts = cut(r.line, (L * k) / n, (L * (k + 1)) / n + 0.3);
+        const A = offset(pts, r.w / 2), Bp = offset(pts, -r.w / 2);
+        c.fillStyle = `rgb(${Math.round(190 - 150 * depth)},${Math.round(194 - 150 * depth)},${Math.round(200 - 148 * depth)})`;
+        m.path([...A, ...Bp.reverse()], true); c.fill();
       }
-    }
-    for (const t of res.tours.slice(0, 40)) {
-      const pts: Pt[] = [], ev: { s: number; i: number }[] = [];
-      let d = 0;
-      for (const a of t.arcs) {
-        const ss = stripsOf(a.seg), lane = ss.findIndex((s) => s.kind === 'lane' && (s.dir === a.dir));
-        const half = ss.reduce((x, s) => x + s.width, 0) / 2;
-        let acc = 0, off = 0;
-        ss.forEach((s, k) => { if (k === lane) off = half - acc - s.width / 2; acc += s.width; });
-        const o = offset(a.seg.poly.pts, off);
-        pts.push(...(a.dir === 'back' ? reverse(o) : o));
-        for (const sp of res.spaces.get(a.seg) ?? []) {
-          const i = idx.get(`${a.seg.id}:${sp.side}:${sp.s.toFixed(1)}`)!;
-          ev.push({ s: d + (a.dir === 'fwd' ? sp.s : a.seg.len - sp.s), i });
+      c.strokeStyle = r.ok ? '#3a3f47' : '#d93a2b'; c.lineWidth = Math.max(1.5, 0.3 * m.scale);
+      if (!r.ok) c.setLineDash([5 * m.dpr, 4 * m.dpr]);
+      m.path(offset(r.line.pts, r.w / 2)); c.stroke(); m.path(offset(r.line.pts, -r.w / 2)); c.stroke();
+      c.setLineDash([]);
+      // chevrons in the driving direction (both ways for a two-way ramp)
+      c.strokeStyle = 'rgba(255,255,255,.9)'; c.lineWidth = Math.max(1.2, 0.3 * m.scale);
+      for (let s = 6; s < L - 3; s += 8) {
+        for (const sgn of r.ramp.type === 'two' ? [1, -1] : [1]) {
+          const q2 = at(r.line, s), z = 0.9, o = r.ramp.type === 'two' ? sgn * r.w / 4 : 0, ox = -q2.dy * o, oy = q2.dx * o;
+          c.beginPath();
+          c.moveTo(m.X(q2.x + ox - sgn * q2.dx * z - q2.dy * z), m.Y(q2.y + oy - sgn * q2.dy * z + q2.dx * z));
+          c.lineTo(m.X(q2.x + ox + sgn * q2.dx * z * 0.6), m.Y(q2.y + oy + sgn * q2.dy * z * 0.6));
+          c.lineTo(m.X(q2.x + ox - sgn * q2.dx * z + q2.dy * z), m.Y(q2.y + oy - sgn * q2.dy * z - q2.dx * z));
+          c.stroke();
         }
-        d += a.seg.len;
       }
-      ev.sort((x, y) => x.s - y.s);
-      if (pts.length > 1) tourPolys.push({ poly: mkPoly(pts), ev });
+      if (tool === 'garage') for (const s of [0, L]) { const q2 = at(r.line, s); c.fillStyle = i === selRamp ? '#1f5fbf' : '#fff'; c.strokeStyle = '#1f5fbf'; c.lineWidth = 2 * m.dpr; c.beginPath(); c.arc(m.X(q2.x), m.Y(q2.y), 5.5 * m.dpr, 0, Math.PI * 2); c.fill(); c.stroke(); }
+    }
+  }
+  function drawGarageWalk() {
+    if (!gw || !gw.edges.size) return;
+    const m = page.map, c = m.ctx, { G } = walkNet(B);
+    c.strokeStyle = 'rgba(232,89,12,.32)'; c.lineCap = 'round'; c.lineJoin = 'round';
+    for (const [e, f] of gw.edges) { c.lineWidth = Math.min(12, 1.5 + f / 12) * m.dpr; m.path(G.edges[e].poly.pts); c.stroke(); }
+  }
+  let walkAcc = 0;
+  /** People walking from the garage's stairs to homes and back (illustration). */
+  function garageWalkers(dt: number) {
+    if (!gw || !gw.stairs.length || !gw.people) return;
+    walkAcc += dt * (gw.people / 3600) * 0.6;
+    const { G, D } = life.walkGraph;
+    while (walkAcc >= 1) {
+      walkAcc -= 1;
+      const st = gw.stairs[Math.floor(Math.random() * gw.stairs.length)], other = life.randomAnchor();
+      const [a, b] = Math.random() < 0.5 ? [st, other] : [other, st];
+      const r = routeWalk(G, D, a, b, Math.random);
+      life.walkers.add(r.pts, r.stops, COL.garage);
     }
   }
 
-  page.legend.innerHTML = `<span><i style="background:#e8590c"></i>מחפש חניה</span><span><i style="background:#2b2f36"></i>עובר בדרך</span><span><s style="background:#2e9e5b"></s>פנויה</span><span><s style="background:#9aa0a8"></s>תפוסה</span><span><s style="background:${C.planting}"></s>עצים</span>`;
   page.method.innerHTML = [
     'כמה חניות: לפי הרוחב. רחוב חד-סטרי משאיר מקום לחניה בשני הצדדים, דו-סטרי בצד אחד. 5.5 מ\' לכל חניה, בלי 6 מ\' ליד כל צומת ובלי בורות עצים קיימים.',
     'נגישות: לכל קטע בודקים מכל אחת מהכניסות לאזור אם יש דרך חוקית להגיע אליו (בלי פרסה), כמו בניתוח של יונתן בק.',
-    'חיפוש: נהג נוסע לקטע שלו, ואם אין מקום ממשיך לקטע הקרוב שעוד לא בדק. כל חניה שהוא עובר פנויה בהסתברות (1 − תפוסה). החניות נספרות במקום שבו ציירתם אותן, ולכן חניה בתחילת הרחוב מקצרת את החיפוש יותר מחניה בסופו. החישוב מדויק, בלי מספרים אקראיים.',
-    'תנועה עוברת: מודל התנועה של השאלה הראשונה. נהגים שיכולים לקצר דרך הרחובות הפנימיים עושים את זה, וזה מה שהרחוב סופג.',
-    'הכיוונים של היום לקוחים מהשכבה העירונית, וכדאי לאמת אותם בשטח.',
+    'חיפוש: נהג נוסע לקטע שלו, ואם אין מקום ממשיך לקטע הקרוב שעוד לא בדק. כל חניה שהוא עובר פנויה בהסתברות (1 − תפוסה). החישוב מדויק, בלי מספרים אקראיים.',
+    'תנועה עוברת: מודל התנועה של השאלה הראשונה. נהגים שיכולים לקצר דרך הרחובות הפנימיים עושים את זה.',
+    ...(GC ? [
+      `חניון: רמפה חד-סטרית ברוחב ${GC.rampW.one} מ' ודו-סטרית ברוחב ${GC.rampW.two} מ'. אם לצד הרמפה לא נשאר רוחב לנתיבים של הקטע, הוא נהיה חד-סטרי או נסגר לתנועה עוברת. חניה ברחוב נשארת רק ברצועה של הרמפה, לפניה ואחריה.`,
+      `ביקוש: ${GC.turnover} תנועות לכל מקום בשעת שיא, חצי נכנסים וחצי יוצאים. ${Math.round(GC.induced * 100)}% מהן נסיעות חדשות שלא היו קורות בלי החניון (ביקוש מושרה), והשאר נהגים שהיו מחפשים חניה ברחוב, ולכן התפוסה ברחוב יורדת. הנסיעות לחניון ומהחניון נכנסות למודל התנועה מכל הכניסות לאזור.`,
+      `נתיב כניסה עם מחסום מקבל כ-${GC.laneCap} מכוניות בשעה. מעבר לזה נוצר תור ברחוב.`,
+      'הליכה: מכל אחת מהמדרגות לכל בית בבלוק בדרך הקצרה, ברשת ההליכה של השאלה השלישית. רצועה כתומה עבה יותר = יותר הולכים מהחניון.',
+      'המתנה לחציית יחזקאל: נוסחת ההמתנה להולך רגל במעבר בלי רמזור של HCM. ההמתנה גדלה מהר כשהתנועה ברחוב גדלה.',
+    ] : []),
+    'המכוניות, החניות שמתפנות והמונים "על המפה עכשיו" הם הדמיה אקראית. הזמן במפה מהיר יותר מהמציאות, וחניה נמשכת בה כרבע שעה.',
   ].map((x) => `<li>${x}</li>`).join('');
 
   apply('today');
-  life.warm(40);
-  let acc = 0;
-  loop(host, (dt0) => {
-    const dt = dt0 * 1.5, m = page.map, ctx = m.ctx;
-    life.step(dt);
-    // spaces free up now and then; cars looking for parking arrive and take the first free one
-    for (const s of spaces) if (s.occ && rand() < dt / 400) s.occ = false;
-    acc += dt;
-    if (acc > 3 && tourPolys.length) { acc = 0; const t = tourPolys[Math.floor(rand() * tourPolys.length)]; cruisers.push({ poly: t.poly, s: 0, ev: t.ev.map((x) => ({ ...x })) }); }
-    for (const c of cruisers) {
-      c.s += 5 * dt;
-      while (c.ev.length && c.ev[0].s <= c.s) { const e = c.ev.shift()!; if (!spaces[e.i].occ) { spaces[e.i].occ = true; c.s = Infinity; break; } }
-    }
-    cruisers = cruisers.filter((c) => c.s < c.poly.len);
+  for (let t = 0; t < 120; t += 0.25) { life.step(0.25); park.step(0.25); }
+  animate(page, (dt) => {
+    life.step(dt); park.step(dt); garageWalkers(dt);
+  }, () => {
+    const m = page.map, ctx = m.ctx;
     m.drawBase();
+    if (hiPoint) for (const seg of segsOf(B, hiPoint)) m.outline(seg, 'rgba(31,95,191,.9)');
     if (tool === 'paint') {
       ctx.setLineDash([3 * m.dpr, 3 * m.dpr]); ctx.strokeStyle = 'rgba(31,95,191,.55)'; ctx.lineWidth = 2 * m.dpr;
-      for (const id of POINTS) for (const seg of segsOf(B, id)) if (modes[id] !== 'none') for (const side of ['L', 'R'] as Side[]) { m.path(kerbLine(seg, side).pts); ctx.stroke(); }
+      for (const id of POINTS) for (const seg of segsOf(B, id)) {
+        const n = parkingSides(B, seg, modes[id]) ?? 0, r = rampOf(B, seg);
+        if (!n) continue;
+        for (const side of ['L', 'R'] as Side[]) { if (r && r.side !== side) continue; m.path(kerbLine(seg, side).pts); ctx.stroke(); }
+      }
       ctx.setLineDash([]);
       if (drag) { const l = kerbLine(drag.seg, drag.side), a = Math.min(drag.s0, drag.s1), b = Math.max(drag.s0, drag.s1); ctx.strokeStyle = drag.erase ? '#d93a2b' : '#2e9e5b'; ctx.lineWidth = 6 * m.dpr; const p0 = at(l, a), p1 = at(l, b); ctx.beginPath(); ctx.moveTo(m.X(p0.x), m.Y(p0.y)); ctx.lineTo(m.X(p1.x), m.Y(p1.y)); ctx.stroke(); }
     }
-    for (const s of spaces) m.rect(s.p[0] + s.dx * 2.4, s.p[1] + s.dy * 2.4, s.dx, s.dy, 4.6, 1.9, s.occ ? '#9aa0a8' : '#2e9e5b');
+    if (tool === 'garage') {
+      ctx.setLineDash([6 * m.dpr, 4 * m.dpr]); ctx.strokeStyle = 'rgba(91,60,196,.6)'; ctx.lineWidth = 2.5 * m.dpr;
+      for (const seg of gsegs()) { m.path(seg.poly.pts); ctx.stroke(); }
+      ctx.setLineDash([]);
+      if (rdrag && rdrag.kind !== 'exit' && rdrag.seg) {
+        const a = rdrag.s0, b = rdrag.s1, p0 = at(rdrag.seg.poly, a), p1 = at(rdrag.seg.poly, b);
+        ctx.strokeStyle = 'rgba(31,95,191,.85)'; ctx.lineWidth = 7 * m.dpr; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(m.X(p0.x), m.Y(p0.y)); ctx.lineTo(m.X(p1.x), m.Y(p1.y)); ctx.stroke();
+      }
+    }
+    drawRamps();
+    drawGarageWalk();
+    park.draw(m);
     life.draw(m);
-    for (const c of cruisers) { const q2 = at(c.poly, c.s); m.rect(q2.x, q2.y, q2.dx, q2.dy, 4.5, 1.9, '#e8590c'); }
-    // direction buttons
-    POINTS.forEach((id, i) => {
-      const p = mid(id), r = 13 * m.dpr;
-      ctx.fillStyle = tool === 'dir' ? '#1f5fbf' : 'rgba(31,95,191,.55)'; ctx.beginPath(); ctx.arc(m.X(p[0]), m.Y(p[1]), r, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = `700 ${Math.round(10 * m.dpr)}px Heebo, Arial`; ctx.fillText(String(i + 1), m.X(p[0]), m.Y(p[1]) - 6 * m.dpr);
-      ctx.font = `700 ${Math.round(13 * m.dpr)}px Heebo, Arial`; ctx.fillText(dirGlyph(id), m.X(p[0]), m.Y(p[1]) + 4 * m.dpr);
-    });
+    life.drawSignals(m);
+    for (const [i, p] of (ge.active ? garage?.exits ?? [] : []).entries()) stairs(ctx, m.X(p[0]), m.Y(p[1]), (rdrag?.kind === 'exit' && rdrag.i === i ? 9 : 7) * m.dpr, rdrag?.kind === 'exit' && rdrag.i === i);
+    // direction pills on the streets
+    if (tool === 'dir' || hiPoint) POINTS.forEach((id) => dirPill(id, tool === 'dir'));
+    panel?.update(page.sim.t, park.counts());
   });
 
-  /** Arrow pointing the actual travel direction on screen. */
-  function dirGlyph(id: PointId): string {
-    const md = modes[id];
-    if (md === 'two') return '⇄';
-    if (md === 'none') return '✕';
-    const seg = segsOf(B, id)[0], q2 = at(seg.poly, seg.len / 2);
-    let ang = Math.atan2(q2.dy, q2.dx) * 180 / Math.PI; if (md === 'back') ang += 180;
-    ang = ((ang % 360) + 360) % 360;
-    return ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘'][Math.round(ang / 45) % 8];
+  /** A pill on the street with an arrow in the real driving direction (or ⇄ / ✕). */
+  function dirPill(id: PointId, active: boolean) {
+    const m = page.map, c = m.ctx, p = mid(id), x = m.X(p[0]), y = m.Y(p[1]);
+    const seg = segsOf(B, id)[0], md = effMode(B, seg, modes[id]), q2 = at(seg.poly, seg.len * (segsOf(B, id).length > 1 ? 0.75 : 0.5));
+    const ang = Math.atan2(-q2.dy, q2.dx) + (md === 'back' ? Math.PI : 0), r = 11 * m.dpr;
+    c.globalAlpha = active ? 1 : 0.7;
+    c.fillStyle = '#fff'; c.strokeStyle = md === 'none' ? '#d93a2b' : '#1f5fbf'; c.lineWidth = 2 * m.dpr;
+    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill(); c.stroke();
+    c.save(); c.translate(x, y); c.rotate(ang); c.strokeStyle = c.fillStyle = md === 'none' ? '#d93a2b' : '#1f5fbf'; c.lineWidth = 2.2 * m.dpr; c.lineCap = 'round';
+    const z = r * 0.55;
+    if (md === 'none') { c.beginPath(); c.moveTo(-z, -z); c.lineTo(z, z); c.moveTo(-z, z); c.lineTo(z, -z); c.stroke(); }
+    else if (md === 'two') {
+      for (const sy of [-z * 0.45, z * 0.45]) { const d = sy < 0 ? 1 : -1; c.beginPath(); c.moveTo(-z * d, sy); c.lineTo(z * d, sy); c.stroke(); c.beginPath(); c.moveTo(z * d, sy); c.lineTo(z * d - 4 * m.dpr * d, sy - 3 * m.dpr); c.lineTo(z * d - 4 * m.dpr * d, sy + 3 * m.dpr); c.closePath(); c.fill(); }
+    } else { c.beginPath(); c.moveTo(-z, 0); c.lineTo(z * 0.4, 0); c.stroke(); c.beginPath(); c.moveTo(z, 0); c.lineTo(z * 0.1, -z * 0.6); c.lineTo(z * 0.1, z * 0.6); c.closePath(); c.fill(); }
+    c.restore(); c.globalAlpha = 1;
   }
+  void SPOT_LEN; void BAY_W;
 }
+
 
 function merge(iv: [number, number][]): [number, number][] {
   const s = iv.slice().sort((a, b) => a[0] - b[0]), out: [number, number][] = [];

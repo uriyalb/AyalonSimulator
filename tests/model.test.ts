@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import type { RawNetwork } from '../src/engine/types';
-import { buildBlock, cloneSet, sidewalk, fits, treeDots, type SimpleCfg, type Block } from '../src/model/block';
+import { buildBlock, cloneSet, sidewalk, fits, treeDots, strips, carriage, widthFactor, type SimpleCfg, type Block } from '../src/model/block';
+import { evalGarage, streetCrossWait, crossWait } from '../src/model/garage';
 import { assign, specFromSettings } from '../src/model/assign';
 import { parking, todayModes, defaultPaint, points } from '../src/model/parking';
 import { baseGraph, evaluate } from '../src/model/walk';
@@ -139,5 +140,83 @@ describe('walking (question 3)', () => {
     expect(r.toBus).toBeLessThanOrEqual(base.toBus + 1e-9);
     expect(r.cross).toBeLessThanOrEqual(base.cross + 1e-9);
     expect(r.gainers).toBeGreaterThan(0);
+  });
+});
+
+describe('garage under Yehezkel (Nevi\'im)', () => {
+  const N = load('nevim'), tm = todayModes(N), trees = treeDots(N.raw);
+  const one = { spaces: 300, ramps: [{ seg: 'yez30', s0: 22, s1: 57, type: 'in' as const }, { seg: 'yez40', s0: 40, s1: 75, type: 'out' as const }] };
+  const base = parking(N, tm, 0.95, defaultPaint(N, tm), trees, evalGarage(N, null, tm));
+  it('one-way ramps keep a surface lane; the garage adds traffic and conserves flow', () => {
+    const ge = evalGarage(N, one, tm);
+    expect(ge.active).toBe(true);
+    expect(ge.ramps.every((r) => r.ok && !r.closes)).toBe(true);
+    const r = parking(N, tm, 0.95, defaultPaint(N, tm), trees, ge);
+    expect(r.innerCars).toBeGreaterThan(base.innerCars);
+    for (const [node, ins] of r.traffic.net.byNode) {
+      if (r.traffic.net.gates.has(node)) continue;
+      const vin = ins.reduce((s, a) => s + (r.traffic.flow.get(a) ?? 0), 0);
+      const vout = (r.traffic.net.out.get(node) ?? []).reduce((s, a) => s + (r.traffic.flow.get(a) ?? 0), 0);
+      expect(Math.abs(vin - vout)).toBeLessThan(1);
+    }
+    expect(streetCrossWait(N, r.traffic)).toBeGreaterThan(streetCrossWait(N, base.traffic));
+  });
+  it('a two-way ramp on narrow Yehezkel closes the segment to through traffic', () => {
+    const ge = evalGarage(N, { spaces: 300, ramps: [{ seg: 'yez30', s0: 10, s1: 50, type: 'two' }] }, tm);
+    expect(ge.ramps[0].closes).toBe(true);
+    expect(ge.ramps[0].ramp.s0).toBe(0);
+    const r = parking(N, tm, 0.95, defaultPaint(N, tm), trees, ge);
+    expect(r.through).toBeLessThan(base.through);
+  });
+  it('a ramp against the street direction does nothing', () => {
+    const ge = evalGarage(N, { spaces: 300, ramps: [{ seg: 'yez30', s0: 57, s1: 22, type: 'in' }, { seg: 'yez40', s0: 40, s1: 75, type: 'out' }] }, tm);
+    expect(ge.ramps[0].ok).toBe(false);
+    expect(ge.active).toBe(false);
+  });
+  it('more spaces bring more cars', () => {
+    expect(evalGarage(N, { ...one, spaces: 600 }, tm).induced).toBeGreaterThan(evalGarage(N, one, tm).induced);
+    evalGarage(N, null, tm);
+  });
+  it('waiting to cross grows with traffic', () => { expect(crossWait(600, 7)).toBeGreaterThan(crossWait(200, 7)); expect(crossWait(0, 7)).toBe(0); });
+});
+
+describe('Purple Line on Ben Yehuda (Eran)', () => {
+  const E = load('eran'), c = E.cfg.streets.by;
+  const sc = (E.cfg as unknown as { questions: { lanes: { scenarios: { id: string; set: Record<string, object> }[] } } }).questions.lanes.scenarios.find((s) => s.id === 'purple')!;
+  const s = cloneSet(E.today); Object.assign(s.by, sc.set.by);
+  it('the station is on Ben Yehuda next to Gordon, and the scenario fits', () => {
+    expect(c.lrt!.station.seg).toBe(E.bySt.by[0].id);
+    expect(fits(c, s.by)).toBe(true);
+  });
+  it('trains every few minutes carry more people than every fifteen, and riders walk the sidewalks', () => {
+    const base = assign(E, E.today, specFromSettings(E.today));
+    const r5 = assign(E, s, specFromSettings(s), { base });
+    const r15 = assign(E, { ...s, by: { ...s.by, lrtHeadway: 15 } }, specFromSettings(s), { base });
+    expect(r5.lrt.by.riders.fwd).toBeGreaterThan(r15.lrt.by.riders.fwd);
+    expect(r5.streets.by.walk.act).toBeGreaterThan(base.streets.by.walk.act);
+    expect(r5.streets.by.road.act).toBeGreaterThan(base.streets.by.road.act);
+  });
+});
+
+describe('cross-section layout', () => {
+  const c = B.cfg.streets.bz;
+  it('reordering keeps the widths and narrow lanes carry less', () => {
+    const def = strips(c, TODAY.bz);
+    const lay = carriage(c, TODAY.bz).reverse();
+    const s2 = { ...TODAY.bz, layout: lay };
+    expect(sidewalk(c, s2)).toBeCloseTo(sidewalk(c, TODAY.bz));
+    expect(strips(c, s2).length).toBe(def.length);
+    expect(widthFactor(2.8)).toBeLessThan(widthFactor(3.2));
+    expect(widthFactor(3.2)).toBe(1);
+    const narrow = { ...TODAY.bz, layout: carriage(c, TODAY.bz).map((x) => (x.kind === 'lane' ? { ...x, width: 2.8 } : x)) };
+    const set = { ...cloneSet(TODAY), bz: narrow };
+    expect(assign(B, set, specFromSettings(set)).streets.bz.road.cap).toBeLessThan(assign(B, TODAY, specFromSettings(TODAY)).streets.bz.road.cap);
+    expect(sidewalk(c, narrow)).toBeGreaterThan(sidewalk(c, TODAY.bz));
+  });
+  it('a strip removed from the settings leaves the layout; a new one is added', () => {
+    const s2 = { ...TODAY.bz, layout: carriage(c, TODAY.bz), parking: 0 };
+    expect(carriage(c, s2).some((x) => x.kind === 'parking')).toBe(false);
+    const s3 = { ...TODAY.bz, layout: carriage(c, TODAY.bz), busFwd: true };
+    expect(carriage(c, s3).filter((x) => x.kind === 'bus' && x.dir === 'fwd').length).toBe(1);
   });
 });

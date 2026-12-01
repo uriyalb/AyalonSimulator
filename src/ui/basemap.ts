@@ -2,10 +2,12 @@
 import { at, offset, reverse, type Pt } from '../engine/geom';
 import type { Block, Seg, Strip, StripKind } from '../model/block';
 import { stripOffsets, treeDots, segName } from '../model/block';
+import { junctionRadius } from './life';
 
 export const C: Record<StripKind | 'land' | 'bld' | 'green' | 'road', string> = {
   land: '#f1ede3', bld: '#e3ded4', green: '#cfe6b8', road: '#ffffff',
   sidewalk: '#faf8f3', lane: '#d6d9de', bus: '#f2c4bd', bike: '#a9dcb8', parking: '#c9cdd3', median: '#c6e0ae', planting: '#b5d79b',
+  lrt: '#cfc3d9', platform: '#e9e2f0', ramp: '#d6d9de',
 };
 
 export type StripsOf = (seg: Seg) => Strip[];
@@ -21,6 +23,12 @@ export class BaseMap {
     const xs: number[] = [], ys: number[] = [];
     for (const s of B.segs) for (const p of s.poly.pts) { xs.push(p[0]); ys.push(p[1]); }
     this.bounds = [Math.min(...xs) - 8, Math.min(...ys) - 8, Math.max(...xs) + 8, Math.max(...ys) + 8];
+  }
+  /** Fit the view to these points (plus a margin in metres) instead of the whole network. */
+  focus(pts: Pt[], margin = 25) {
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    this.bounds = [Math.min(...xs) - margin, Math.min(...ys) - margin, Math.max(...xs) + margin, Math.max(...ys) + margin];
+    this.resize();
   }
   resize() {
     const r = this.cv.getBoundingClientRect();
@@ -75,12 +83,23 @@ export class BaseMap {
       }
     }
     for (const [id, p] of B.nodes) {
-      if (B.gates.has(id)) continue;
-      const segs = B.segs.filter((s) => s.a === id || s.b === id);
-      if (segs.length < 2) continue;
-      const r = Math.max(...segs.map((s) => { const ss = this.stripsOf(s); const side = ss[0].kind === 'sidewalk' ? ss[0].width : 0; return ss.reduce((a, x) => a + x.width, 0) / 2 - side; }));
+      const r = junctionRadius(B, this.stripsOf, id);
       if (r <= 0.5) continue;
       ctx.fillStyle = C.lane; ctx.beginPath(); ctx.arc(this.X(p[0]), this.Y(p[1]), r * k, 0, Math.PI * 2); ctx.fill();
+    }
+    // light-rail tracks: two rails per track, sleepers implied by a darker bed
+    for (const seg of B.segs) {
+      const ss = this.stripsOf(seg), offs = stripOffsets(ss);
+      ss.forEach((s, i) => {
+        if (s.kind !== 'lrt') return;
+        ctx.strokeStyle = 'rgba(90,70,110,.55)'; ctx.lineWidth = Math.max(1, 0.18 * k);
+        for (const g of [-0.72, 0.72]) { this.path(offset(seg.poly.pts, offs[i] + g), false, ctx); ctx.stroke(); }
+      });
+      const pi = ss.findIndex((s) => s.kind === 'platform');
+      if (pi >= 0) {
+        const A = offset(seg.poly.pts, offs[pi] + ss[pi].width / 2), Bp = offset(seg.poly.pts, offs[pi] - ss[pi].width / 2);
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1, 0.25 * k); this.path(A, false, ctx); ctx.stroke(); this.path(Bp, false, ctx); ctx.stroke();
+      }
     }
     // existing trees (city canopy layer, 2024)
     ctx.fillStyle = 'rgba(70,130,60,.28)';
@@ -90,7 +109,7 @@ export class BaseMap {
     for (const seg of B.segs) {
       const ss = this.stripsOf(seg), offs = stripOffsets(ss);
       ss.forEach((s, i) => {
-        if (!(s.kind === 'lane' || s.kind === 'bus') || !s.dir) return;
+        if (!(s.kind === 'lane' || s.kind === 'bus') || !s.dir || s.dir === 'both') return;
         const line = offset(seg.poly.pts, offs[i]);
         const pl = { pts: line } as { pts: Pt[] };
         const n = Math.max(1, Math.floor(seg.len / 45));
@@ -119,6 +138,23 @@ export class BaseMap {
       ctx.save(); ctx.translate(this.X(q.x - q.dy * w), this.Y(q.y + q.dx * w)); ctx.rotate(ang);
       ctx.lineWidth = 3 * this.dpr; ctx.strokeStyle = C.land; ctx.strokeText(name, 0, 0);
       ctx.fillStyle = '#5d584e'; ctx.fillText(name, 0, 0); ctx.restore();
+    }
+    // light-rail stations (from the city's station layer)
+    for (const st of B.streets) {
+      const L = B.cfg.streets[st].lrt;
+      if (!L?.station.p) continue;
+      const seg = B.byId.get(L.station.seg!)!, on = this.stripsOf(seg).some((x) => x.kind === 'platform');
+      const q = L.station.p, x = this.X(q[0]), y = this.Y(q[1]), r = 8 * this.dpr;
+      ctx.globalAlpha = on ? 1 : 0.75;
+      ctx.fillStyle = L.color; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * this.dpr; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = `700 ${Math.round(9 * this.dpr)}px Heebo, Arial`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('R', x, y + 0.5 * this.dpr);
+      ctx.textBaseline = 'alphabetic'; ctx.font = `700 ${Math.round(12 * this.dpr)}px Heebo, Arial`;
+      const label = `תחנת ${L.station.name}${on ? '' : ' (מתוכננת)'}`;
+      ctx.lineWidth = 3 * this.dpr; ctx.strokeStyle = C.land; ctx.strokeText(label, x, y - r - 5 * this.dpr);
+      ctx.fillStyle = L.color; ctx.fillText(label, x, y - r - 5 * this.dpr);
+      ctx.globalAlpha = 1;
     }
     this.bg = c;
   }

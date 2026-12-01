@@ -4,7 +4,7 @@
 import type { Pt } from '../engine/geom';
 import { mkPoly, offset, cut, distToPoly, segIntersect, type Poly } from '../engine/geom';
 import type { Block, Seg } from './block';
-import { sidewalk, isInner, isArm, segName, innerStrips } from './block';
+import { sidewalk, isInner, isArm, segName, innerStrips, toLocal } from './block';
 
 export const WALK = 1.3; // m/s
 export interface PNode { id: number; p: Pt; gate?: boolean }
@@ -212,10 +212,7 @@ export interface WalkResult {
 export function gardenPolys(B: Block): Pt[][] {
   const g = B.cfg.garden;
   let near: Pt = g.near ?? [0, 0];
-  if (g.nearLonLat) {
-    const [lon0, lat0] = B.raw.origin;
-    near = [(g.nearLonLat[0] - lon0) * Math.cos((lat0 * Math.PI) / 180) * 111320, (g.nearLonLat[1] - lat0) * 110574];
-  }
+  if (g.nearLonLat) near = toLocal(B.raw, g.nearLonLat);
   const polys = B.raw.background.green.map((f) => { const pts: Pt[] = []; for (let i = 0; i < f.length; i += 2) pts.push([f[i], f[i + 1]]); return pts; });
   const dist = (pts: Pt[]) => (inside(pts, near[0], near[1]) ? 0 : Math.min(...pts.map((p) => Math.hypot(p[0] - near[0], p[1] - near[1]))));
   // the garden can be drawn in several pieces: take every green area within 15 m of the given point
@@ -321,6 +318,31 @@ export function routePts(G: Graph, D: Float64Array, x: Anchor, y: Anchor): Pt[] 
   }
   pts.push(y.p);
   return pts;
+}
+
+/** Edge ids along the quickest walk between two anchors (the partial end edges included). */
+export function pathEdges(G: Graph, D: Float64Array, x: Anchor, y: Anchor): number[] {
+  const N = G.nodes.length, ex = G.edges[x.e], ey = G.edges[y.e];
+  if (x.e === y.e) return [x.e];
+  const fx = x.s / ex.poly.len, fy = y.s / ey.poly.len;
+  let best = Infinity, u0 = 0, t0 = 0;
+  for (const [a, ca] of [[ex.a, ex.sec * fx], [ex.b, ex.sec * (1 - fx)]] as [number, number][])
+    for (const [b, cb] of [[ey.a, ey.sec * fy], [ey.b, ey.sec * (1 - fy)]] as [number, number][]) {
+      const c = ca + D[a * N + b] + cb;
+      if (c < best) { best = c; u0 = a; t0 = b; }
+    }
+  if (!isFinite(best)) return [];
+  const out = [x.e];
+  let u = u0, guard = 0;
+  while (u !== t0 && guard++ < 400) {
+    let next: PEdge | null = null;
+    for (const e of G.adj[u]) { const v = e.a === u ? e.b : e.a; if (Math.abs(e.sec + D[v * N + t0] - D[u * N + t0]) < 1e-6) { next = e; break; } }
+    if (!next) break;
+    out.push(next.id);
+    u = next.a === u ? next.b : next.a;
+  }
+  out.push(y.e);
+  return out;
 }
 
 /** Quickest walk with the places where a walker stops for a red light (signalised crossings). */

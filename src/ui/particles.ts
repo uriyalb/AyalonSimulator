@@ -1,105 +1,197 @@
 // Illustrative agents, for the picture only (the numbers come from the deterministic model).
-// Cars and buses drive whole routes from the assignment (entrance -> exit), turn at junctions, stop at
-// red lights and queue; pedestrians walk random trips on the walking network and wait at red crossings;
-// cyclists ride along the streets. Random timing and speeds, so nothing repeats.
+// Vehicles drive whole routes made of lane legs (stopping before each junction) joined by curved
+// connector legs through the junction. Car-following is the Intelligent Driver Model, so vehicles
+// accelerate and brake smoothly behind each other, at red lights and at bus stops.
 import { mkPoly, at, offset, reverse, type Poly, type Pt } from '../engine/geom';
 import type { BaseMap } from './basemap';
+import { vehicle, person, bike, tram, COL } from './draw';
 
 export const rand = () => Math.random();
 export const poissonDue = (ratePerSec: number, dt: number) => rand() < 1 - Math.exp(-ratePerSec * dt);
 
 // ---------------- vehicles on routes ----------------
-export interface Leg { poly: Poly; red?: (t: number) => boolean }
-interface Veh { legs: Leg[]; i: number; s: number; v: number; v0: number; len: number; col: string; w: number; dwellAt?: number; dwell?: number }
+export interface Leg {
+  poly: Poly;
+  /** red at time t (seconds) for a leg that ends at a signal's stop line */
+  red?: (t: number) => boolean;
+  /** a junction connector (no stopping inside it) */
+  conn?: boolean;
+}
+export type VKind = 'car' | 'bus' | 'tram';
+export interface Veh {
+  legs: Leg[]; i: number; s: number; v: number; v0: number; len: number; w: number; col: string; kind: VKind;
+  /** a stop: leg index and position along it, and seconds left to wait there */
+  stopAt?: { i: number; s: number; wait: number; done?: boolean; onArrive?: () => void; onLeave?: () => void };
+  age: number; travelled: number; total: number; hd?: number; gone?: boolean;
+  /** extra state for users of the class (e.g. a parking search) */
+  tag?: unknown; halo?: string; ignoreRed?: boolean;
+  onEnd?: (v: Veh) => void;
+}
+
+const IDM = { A: 1.4, B: 2.2, T: 1.3, s0: 2.2 };
 
 export class Traffic {
   t = 0;
   vehs: Veh[] = [];
   private on = new Map<Leg, Veh[]>();
-  add(legs: Leg[], kind: 'car' | 'bus', v0: number, dwellAt?: number): boolean {
-    if (!legs.length) return false;
+  add(legs: Leg[], kind: VKind, v0: number, opts: Partial<Veh> = {}): Veh | null {
+    if (!legs.length) return null;
     const first = this.on.get(legs[0]) ?? [];
-    const len = kind === 'bus' ? 12 : 4.5;
-    if (first.length && first[first.length - 1].s < len + 4) return false;
-    const v: Veh = { legs, i: 0, s: 0, v: v0 * 0.7, v0: v0 * (0.85 + 0.3 * rand()), len, col: kind === 'bus' ? '#d93a2b' : CAR_COLS[Math.floor(rand() * CAR_COLS.length)], w: kind === 'bus' ? 2.5 : 1.9, dwellAt, dwell: kind === 'bus' ? 10 + rand() * 15 : 0 };
+    const len = opts.len ?? (kind === 'bus' ? 12 : kind === 'tram' ? 45 : 4.5);
+    if (first.length && first[first.length - 1].s < len + 4) return null;
+    const v: Veh = {
+      legs, i: 0, s: 0, v: v0 * 0.8, v0: v0 * (0.88 + 0.24 * rand()), len, kind,
+      col: kind === 'bus' ? COL.bus : kind === 'tram' ? COL.tram : COL.car[Math.floor(rand() * COL.car.length)],
+      w: kind === 'bus' ? 2.5 : kind === 'tram' ? 2.65 : 1.85, age: 0, travelled: 0, total: legs.reduce((a, l) => a + l.poly.len, 0), ...opts,
+    };
     this.vehs.push(v);
     this.list(legs[0]).push(v);
-    return true;
+    return v;
   }
   private list(l: Leg) { let x = this.on.get(l); if (!x) { x = []; this.on.set(l, x); } return x; }
+
+  /** Distance from v to the nearest thing it must stop behind, looking ahead along its route. */
+  private gapAhead(v: Veh, k: number, arr: Veh[]): { gap: number; dv: number } {
+    const leg = v.legs[v.i];
+    let gap = Infinity, dv = 0;
+    if (k > 0) { const l = arr[k - 1]; gap = l.s - l.len - v.s; dv = v.v - l.v; }
+    // a stop (bus stop, tram platform, a parking bay) on this leg
+    const st = v.stopAt;
+    if (st && !st.done && st.i === v.i && st.s >= v.s - 0.5) { const g = st.s - v.s; if (g < gap) { gap = Math.max(0, g); dv = v.v; } }
+    // red light at the end of this leg
+    if (leg.red && !v.ignoreRed && v.i < v.legs.length - 1 && leg.red(this.t)) {
+      const g = leg.poly.len - 0.8 - v.s;
+      // too close to stop comfortably: go through on amber
+      if (g > -0.5 && g < gap && !(g < (v.v * v.v) / (2 * IDM.B * 1.6) && v.v > 3)) { gap = Math.max(0, g); dv = v.v; }
+    }
+    // the last vehicle on the next legs of the route
+    if (gap === Infinity || k === 0) {
+      let d = leg.poly.len - v.s;
+      for (let j = v.i + 1; j < v.legs.length && d < 80; j++) {
+        const nx = this.on.get(v.legs[j]);
+        if (nx && nx.length) { const t = nx[nx.length - 1]; const g = d + t.s - t.len; if (g < gap) { gap = g; dv = v.v - t.v; } break; }
+        d += v.legs[j].poly.len;
+      }
+    }
+    return { gap, dv };
+  }
+
   step(dt: number) {
     this.t += dt;
-    for (const arr of this.on.values()) arr.sort((a, b) => b.s - a.s);
-    for (const [leg, arr] of this.on) {
-      const red = leg.red?.(this.t) ?? false;
+    for (const [, arr] of this.on) {
       for (let k = 0; k < arr.length; k++) {
         const v = arr[k];
-        let lim = Infinity;
-        if (k > 0) lim = arr[k - 1].s - arr[k - 1].len - 2.5;
-        const last = v.i === v.legs.length - 1;
-        if (!last) {
-          if (red && v.s < leg.poly.len - 1) lim = Math.min(lim, leg.poly.len - 2);
-          const nx = this.on.get(v.legs[v.i + 1]);
-          const tail = nx && nx.length ? nx[nx.length - 1] : null;
-          if (tail && tail.s < tail.len + 3) lim = Math.min(lim, leg.poly.len - 0.5);
+        v.age += dt;
+        const st = v.stopAt;
+        if (st && !st.done && st.i === v.i && Math.abs(st.s - v.s) < 1.2 && v.v < 0.6) {
+          if (st.onArrive) { st.onArrive(); st.onArrive = undefined; }
+          v.v = 0; st.wait -= dt;
+          if (st.wait <= 0) { st.done = true; st.onLeave?.(); }
+          continue;
         }
-        if (v.dwellAt !== undefined && v.i === v.dwellAt && v.dwell! > 0 && v.s >= leg.poly.len * 0.45) { v.dwell! -= dt; v.v = 0; continue; }
-        const gap = lim - v.s;
-        const want = gap < 25 ? Math.min(v.v0, Math.max(0, gap / 1.6)) : v.v0;
-        v.v = want > v.v ? Math.min(want, v.v + 2.2 * dt) : want;
-        v.s = Math.min(v.s + v.v * dt, Math.max(v.s, lim));
+        const { gap, dv } = this.gapAhead(v, k, arr);
+        const sStar = IDM.s0 + Math.max(0, v.v * IDM.T + (v.v * dv) / (2 * Math.sqrt(IDM.A * IDM.B)));
+        const free = 1 - Math.pow(v.v / v.v0, 4);
+        let a = IDM.A * (free - (gap < 200 ? (sStar / Math.max(0.1, gap)) ** 2 : 0));
+        a = Math.max(-8, Math.min(IDM.A, a));
+        v.v = Math.max(0, v.v + a * dt);
+        let ds = v.v * dt;
+        if (gap !== Infinity) ds = Math.min(ds, Math.max(0, gap - 0.3));
+        v.s += ds; v.travelled += ds;
       }
     }
     // hand over to the next leg / leave
     for (const v of this.vehs) {
-      const leg = v.legs[v.i];
-      if (v.s < leg.poly.len) continue;
-      const arr = this.on.get(leg)!;
-      arr.splice(arr.indexOf(v), 1);
-      if (v.i === v.legs.length - 1) { (v as Veh & { gone?: boolean }).gone = true; continue; }
-      v.s -= leg.poly.len; v.i++;
-      this.list(v.legs[v.i]).push(v);
+      let leg = v.legs[v.i];
+      while (v.s >= leg.poly.len) {
+        const arr = this.on.get(leg)!;
+        arr.splice(arr.indexOf(v), 1);
+        if (v.i === v.legs.length - 1) { v.gone = true; v.onEnd?.(v); break; }
+        v.s -= leg.poly.len; v.i++;
+        leg = v.legs[v.i];
+        this.list(leg).push(v);
+      }
     }
-    this.vehs = this.vehs.filter((v) => !(v as Veh & { gone?: boolean }).gone);
+    if (this.vehs.some((v) => v.gone)) this.vehs = this.vehs.filter((v) => !v.gone);
   }
+  /** Position, heading (canvas radians) and fade of a vehicle at distance back from its front. */
+  pose(v: Veh, m: BaseMap, back = 0): { x: number; y: number; ang: number } {
+    let i = v.i, s = v.s - back;
+    while (s < 0 && i > 0) { i--; s += v.legs[i].poly.len; }
+    const q = at(v.legs[i].poly, s);
+    return { x: m.X(q.x), y: m.Y(q.y), ang: Math.atan2(-q.dy, q.dx) };
+  }
+  alpha(v: Veh) { return Math.min(1, v.age / 0.8, Math.max(0, (v.total - v.travelled) / 8)); }
   draw(m: BaseMap) {
-    for (const v of this.vehs) { const q = at(v.legs[v.i].poly, v.s); m.rect(q.x, q.y, q.dx, q.dy, v.len, v.w, v.col); }
+    const k = m.scale, c = m.ctx;
+    for (const v of this.vehs) {
+      const a = this.alpha(v);
+      if (a <= 0.01) continue;
+      if (v.kind === 'tram') {
+        const sec = v.len / 2;
+        tram(c, [this.pose(v, m, 0), this.pose(v, m, sec + 0.6)], sec - 0.6, v.w, k, v.col, a);
+        continue;
+      }
+      const p = this.pose(v, m);
+      // smooth the heading a little (connectors are already curved)
+      if (v.hd === undefined) v.hd = p.ang;
+      let d = p.ang - v.hd; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+      v.hd += d * 0.35;
+      vehicle(c, p.x, p.y, v.hd, v.len, v.w, k, v.col, v.kind, a, v.halo);
+    }
   }
+  remove(v: Veh) {
+    const arr = this.on.get(v.legs[v.i]);
+    if (arr) { const k = arr.indexOf(v); if (k >= 0) arr.splice(k, 1); }
+    v.gone = true;
+    this.vehs = this.vehs.filter((x) => x !== v);
+  }
+  /** Vehicles stopped or crawling (for the live counters). */
+  queued() { return this.vehs.filter((v) => v.v < 1 && v.age > 1).length; }
   clear() { this.vehs = []; this.on.clear(); }
 }
-const CAR_COLS = ['#2b2f36', '#2b2f36', '#3d4450', '#5b6270', '#25324a', '#4a3f3a'];
 
 // ---------------- walkers ----------------
-interface Walker { poly: Poly; s: number; v: number; lat: number; stops: { s: number; wait: number }[]; col: string }
+interface Walker { poly: Poly; s: number; v: number; lat: number; stops: { s: number; wait: number }[]; col: string; age: number; onEnd?: () => void }
 export class Walkers {
   ws: Walker[] = [];
-  add(pts: Pt[], stops: { s: number; wait: number }[], col = '#3559c7') {
+  add(pts: Pt[], stops: { s: number; wait: number }[], col = COL.ped, onEnd?: () => void) {
     if (pts.length < 2) return;
     const poly = mkPoly(pts);
     if (poly.len < 3) return;
-    this.ws.push({ poly, s: 0, v: 1.1 + rand() * 0.45, lat: (rand() - 0.5) * 1.4, stops: stops.map((x) => ({ ...x })), col });
+    this.ws.push({ poly, s: 0, v: 1.05 + rand() * 0.5, lat: (rand() - 0.5) * 1.4, stops: stops.map((x) => ({ ...x })), col, age: 0, onEnd });
   }
   step(dt: number) {
     for (const w of this.ws) {
+      w.age += dt;
       const st = w.stops[0];
       if (st && w.s >= st.s) { st.wait -= dt; if (st.wait > 0) continue; w.stops.shift(); }
       w.s += w.v * dt;
+      if (w.s >= w.poly.len) w.onEnd?.();
     }
     this.ws = this.ws.filter((w) => w.s < w.poly.len);
   }
   draw(m: BaseMap) {
-    const r = Math.max(1.4 * m.dpr, 0.42 * m.scale);
-    for (const w of this.ws) { const q = at(w.poly, w.s); m.dot(q.x - q.dy * w.lat, q.y + q.dx * w.lat, r, w.col); }
+    const r = Math.max(1.3 * m.dpr, 0.4 * m.scale);
+    for (const w of this.ws) {
+      const q = at(w.poly, w.s), a = Math.min(1, w.age / 0.6, (w.poly.len - w.s) / 3);
+      person(m.ctx, m.X(q.x - q.dy * w.lat), m.Y(q.y + q.dx * w.lat), r, w.col, a);
+    }
   }
 }
 
 // ---------------- cyclists along streets ----------------
-interface Rider { poly: Poly; s: number; v: number }
+interface Rider { poly: Poly; s: number; v: number; age: number }
 export class Riders {
   rs: Rider[] = [];
-  add(poly: Poly) { this.rs.push({ poly, s: 0, v: 3.8 + rand() * 2.4 }); }
-  step(dt: number) { for (const r of this.rs) r.s += r.v * dt; this.rs = this.rs.filter((r) => r.s < r.poly.len); }
-  draw(m: BaseMap) { for (const r of this.rs) { const q = at(r.poly, r.s); m.rect(q.x, q.y, q.dx, q.dy, 1.8, 0.7, '#1f8a4c'); } }
+  add(poly: Poly) { this.rs.push({ poly, s: 0, v: 3.8 + rand() * 2.4, age: 0 }); }
+  step(dt: number) { for (const r of this.rs) { r.s += r.v * dt; r.age += dt; } this.rs = this.rs.filter((r) => r.s < r.poly.len); }
+  draw(m: BaseMap) {
+    for (const r of this.rs) {
+      const q = at(r.poly, r.s), a = Math.min(1, r.age / 0.6, (r.poly.len - r.s) / 4);
+      bike(m.ctx, m.X(q.x), m.Y(q.y), Math.atan2(-q.dy, q.dx), m.scale, a);
+    }
+  }
 }
 
 /** Lane line of a segment for a direction (lateral offset from its axis). */
