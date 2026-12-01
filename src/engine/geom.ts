@@ -132,3 +132,57 @@ export function distToPoly(p: Poly, x: number, y: number): { d: number; s: numbe
   }
   return best;
 }
+
+/** Cubic Hermite curve between two oriented end points (C1: leaves along a's heading, arrives along b's),
+ * sampled about every `step` metres. Turns become arcs; a sideways shift becomes a gentle S. */
+export function hermite(a: At, b: At, step = 0.8): Pt[] {
+  const D = Math.hypot(b.x - a.x, b.y - a.y);
+  const k = D / 3;
+  const c1: Pt = [a.x + a.dx * k, a.y + a.dy * k], c2: Pt = [b.x - b.dx * k, b.y - b.dy * k];
+  const n = Math.max(2, Math.ceil(D / step)), out: Pt[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, u = 1 - t;
+    out.push([
+      u * u * u * a.x + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * b.x,
+      u * u * u * a.y + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * b.y,
+    ]);
+  }
+  return out;
+}
+
+/** Corner rounding (Chaikin), keeping the end points. */
+export function smoothPts(pts: Pt[], passes = 2): Pt[] {
+  let p = pts;
+  for (let k = 0; k < passes && p.length > 2; k++) {
+    const q: Pt[] = [p[0]];
+    for (let i = 0; i < p.length - 1; i++) {
+      const a = p[i], b = p[i + 1];
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.05) continue;
+      q.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]], [0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
+    }
+    q.push(p[p.length - 1]);
+    p = q;
+  }
+  return p;
+}
+
+/** Round each corner of a polyline with an arc of about radius R (cut back at most 45% of the adjacent
+ * pieces), leaving straight runs untouched. Unlike Chaikin, long straight pieces are not pulled in. */
+export function roundCorners(pts: Pt[], R: number, minTurn = 0.12): Pt[] {
+  if (pts.length < 3) return pts;
+  const out: Pt[] = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = pts[i], a = out[out.length - 1], b = pts[i + 1];
+    const ux = p[0] - a[0], uy = p[1] - a[1], vx = b[0] - p[0], vy = b[1] - p[1];
+    const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
+    if (lu < 1e-6 || lv < 1e-6) continue;
+    const th = Math.abs(Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy));
+    if (th < minTurn) { out.push(p); continue; }
+    const d = Math.min(R * Math.tan(th / 2), 0.45 * lu, 0.45 * lv);
+    const s: At = { x: p[0] - (ux / lu) * d, y: p[1] - (uy / lu) * d, dx: ux / lu, dy: uy / lu };
+    const e: At = { x: p[0] + (vx / lv) * d, y: p[1] + (vy / lv) * d, dx: vx / lv, dy: vy / lv };
+    out.push(...hermite(s, e, 0.5));
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}

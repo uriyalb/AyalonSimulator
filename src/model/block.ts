@@ -172,7 +172,10 @@ export interface Seg {
   /** garage access pieces (street 'garage'): the street segment they leave from, and their priority */
   parent?: Seg; rank?: number;
 }
+/** Garden footways from OSM, in local metres. */
+export interface Footways { nodes: Pt[]; ways: number[][] }
 export interface Block {
+  footways?: Footways;
   cfg: SimpleCfg; raw: RawNetwork; segs: Seg[]; nodes: Map<string, Pt>; gates: Set<string>;
   boundary: Pt[]; bySt: Record<StreetId, Seg[]>; inners: Seg[]; arms: Seg[]; byId: Map<string, Seg>;
   streets: StreetId[]; today: Record<StreetId, StreetSet>;
@@ -201,7 +204,7 @@ function chain(raw: RawNetwork, from: string, to: string, ids: string[]): Pt[] {
   return pts;
 }
 
-export function buildBlock(raw: RawNetwork, cfg0: SimpleCfg): Block {
+export function buildBlock(raw: RawNetwork, cfg0: SimpleCfg, footways?: Footways): Block {
   const cfg: SimpleCfg = JSON.parse(JSON.stringify(cfg0));
   const segs: Seg[] = [];
   const bySt = {} as Record<StreetId, Seg[]>;
@@ -269,7 +272,7 @@ export function buildBlock(raw: RawNetwork, cfg0: SimpleCfg): Block {
     for (const sg of bySt[st]) { const r = distToPoly(sg.poly, p[0], p[1]); if (r.d < best.d) best = { d: r.d, s: r.s, seg: sg.id }; }
     L.station.seg = best.seg; L.station.s = best.s; L.station.p = p;
   }
-  return { cfg, raw, segs, nodes, gates, boundary, bySt, inners, arms, byId, streets, today };
+  return { cfg, raw, segs, nodes, gates, boundary, bySt, inners, arms, byId, streets, today, footways };
 }
 
 /** Polyline of a strip's centre, given its lateral offset from the street axis (left +). */

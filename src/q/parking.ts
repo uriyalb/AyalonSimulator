@@ -4,10 +4,10 @@ import { mkPoly, offset, at, distToPoly, cut, type Pt, type Poly } from '../engi
 import type { Block, Seg } from '../model/block';
 import { stripsFor, treeDots } from '../model/block';
 import {
-  parking, points, pointName, todayModes, parkingSides, segsOf, pointOfSeg, defaultPaint, fitPaint, modeStrips, kerbOffset, effMode, rampOf,
+  parking, points, pointName, todayModes, parkingSides, segsOf, pointOfSeg, defaultPaint, fitPaint, modeStrips, kerbOffset, effMode, rampOf, tunnelFlow,
   type Mode, type PointId, type ParkingResult, type Paint, type Side,
 } from '../model/parking';
-import { evalGarage, garageCfg, defaultExits, garageWalk, streetCrossWait, walkNet, type Garage, type GarageEval, type GarageWalk, type Ramp, type RampType } from '../model/garage';
+import { evalGarage, garageCfg, defaultExits, garageWalk, streetCrossWait, walkNet, pedSegs, type Garage, type GarageEval, type GarageWalk, type Ramp, type RampType } from '../model/garage';
 import { makePage, tabs, fmt, delta, animate, legend, stripSwatch, live, modeSwitch, openPop, closePop } from '../app/page';
 import { Life } from '../ui/life';
 import { ParkLife, SPOT_LEN, BAY_W } from '../ui/parklife';
@@ -18,7 +18,7 @@ import { snap, routeWalk } from '../model/walk';
 interface Scenario { id: string; name: string; desc: string; modes: Record<PointId, Mode>; garage?: Garage }
 interface Q { title: string; intro: string; scenarios: Scenario[] }
 type Tool = 'dir' | 'paint' | 'garage';
-const MODE_TXT: Record<Mode, string> = { fwd: 'חד-סטרי', back: 'חד-סטרי', two: 'דו-סטרי', none: 'סגור לרכב' };
+const MODE_TXT: Record<Mode, string> = { fwd: 'חד-סטרי', back: 'חד-סטרי', two: 'דו-סטרי', none: 'להולכי רגל בלבד' };
 const TYPE_TXT: Record<RampType, string> = { in: 'כניסה', out: 'יציאה', two: 'כניסה ויציאה' };
 const END = 6, SPOT = 5.5;
 
@@ -37,7 +37,7 @@ export function mountParking(host: HTMLElement, B: Block) {
   life.carScale = 0.6;
   const park = new ParkLife(B, life);
   let base: ParkingResult, res: ParkingResult, waitBase = 0, wait = 0;
-  let msg = '', hiPoint: PointId | null = null;
+  let msg = '', hiPoint: PointId | null = null, ped = new Set<string>(), tunnel = 0;
 
   const apply = (id: string) => {
     scen = id;
@@ -57,11 +57,13 @@ export function mountParking(host: HTMLElement, B: Block) {
     ge = evalGarage(B, garage, modes);
     paint = fitPaint(B, modes, paint);
     res = parking(B, modes, occ, paint, trees, ge);
+    ped = pedSegs(B, modes);
     waitBase = GC ? streetCrossWait(B, base.traffic) : 0;
-    wait = GC ? streetCrossWait(B, res.traffic) : 0;
+    wait = GC ? streetCrossWait(B, res.traffic, ped) : 0;
+    tunnel = ge.tunnel ? tunnelFlow(res.traffic, ge.sink) : 0;
     if (garage && ge.active) {
       if (!garage.exits?.length) garage.exits = defaultExits(B, ge);
-      gw = garageWalk(B, ge, garage.exits, B.cfg.assumptions.carOcc);
+      gw = garageWalk(B, ge, garage.exits, B.cfg.assumptions.carOcc, ped);
     } else gw = null;
     park.garage.cap = ge.active ? garage!.spaces : 0;
     park.garage.occ = Math.min(park.garage.cap, park.garage.occ || Math.round(park.garage.cap * 0.85));
@@ -80,8 +82,8 @@ export function mountParking(host: HTMLElement, B: Block) {
     const cruise = `<div><b>${fmt(res.cruise)} מ'</b>נסיעה ממוצעת עד שמוצאים חניה ברחוב<small>כ-${fmt(res.cruiseTime / 60, 1)} דקות. ${delta(res.cruise, base.cruise, false, ' מ\'')}</small></div>`;
     if (ge.active && gw) {
       page.kpi.innerHTML = kerb + cruise + `
-        <div class="${ge.queue ? 'bad' : ''}"><b>${fmt(ge.induced)}</b>נסיעות רכב חדשות בשעה (ביקוש מושרה)<small>${fmt(ge.entries)} נכנסים ו-${fmt(ge.exits)} יוצאים בשעה. ביחזקאל עד ${fmt(res.innerCars)} מכוניות בשעה (היום ${fmt(base.innerCars)}).${ge.queue ? ` <span class="dr">הרמפה מקבלת רק ${fmt(ge.rampCap)} בשעה: נוצר תור ברחוב.</span>` : ''}</small></div>
-        <div><b>${fmt(gw.toHome, 1)} דק'</b>הליכה מהמדרגות של החניון הביתה<small>${fmt(gw.people)} הולכים בשעה. לחצות את יחזקאל: ${fmt(wait)} שניות המתנה (היום ${fmt(waitBase)}).</small></div>`;
+        <div class="${ge.queue ? 'bad' : ''}"><b>${fmt(ge.induced)}</b>נסיעות רכב חדשות בשעה (ביקוש מושרה)<small>${fmt(ge.entries)} נכנסים ו-${fmt(ge.exits)} יוצאים בשעה. ביחזקאל עד ${fmt(res.innerCars)} מכוניות בשעה (היום ${fmt(base.innerCars)}).${ge.tunnel ? ` במנהרה עוברות ${fmt(tunnel)} מכוניות בשעה בלי לחנות.` : ''}${ge.queue ? ` <span class="dr">הרמפה מקבלת רק ${fmt(ge.rampCap)} בשעה: נוצר תור ברחוב.</span>` : ''}</small></div>
+        <div><b>${fmt(gw.toHome, 1)} דק'</b>הליכה מהמדרגות של החניון הביתה<small>${fmt(gw.people)} הולכים בשעה. לחצות את יחזקאל: ${fmt(wait)} שניות המתנה (היום ${fmt(waitBase)}).${ped.size ? ` ${ped.size === 1 ? 'קטע אחד' : `${ped.size} קטעים`} להולכי רגל בלבד.` : ''}</small></div>`;
     } else {
       page.kpi.innerHTML = kerb + cruise + `
         <div class="${res.through > base.through * 1.2 + 10 ? 'bad' : ''}"><b>${fmt(res.through)}</b>מכוניות בשעה שמקצרות דרך הרחובות הפנימיים<small>${delta(res.through, base.through, false)}</small></div>
@@ -100,7 +102,7 @@ export function mountParking(host: HTMLElement, B: Block) {
     inp.onchange = () => { occ = +inp.value; recompute(); };
     page.tools.appendChild(o);
     const ctx = {
-      dir: 'לחצו על חץ ברחוב כדי להחליף את כיוון הנסיעה בקטע: חד-סטרי, הפוך, דו-סטרי או סגור לרכב.',
+      dir: 'לחצו על חץ ברחוב כדי לבחור לקטע כיוון: חד-סטרי לכל כיוון, דו-סטרי, או רחוב להולכי רגל בלבד.',
       paint: 'גררו לאורך שפת המדרכה (הקו המקווקו) כדי לצייר חניה. גרירה על חניה קיימת מוחקת אותה.',
       garage: garage?.ramps.length ? 'לחצו על רמפה כדי לשנות אותה, גררו את הקצוות שלה או את המדרגות. גרירה חדשה לאורך יחזקאל מוסיפה רמפה.' : 'גררו לאורך יחזקאל בכיוון הנסיעה כדי לצייר רמפה לחניון תת-קרקעי (30 עד 70 מטר).',
     }[tool];
@@ -159,7 +161,10 @@ export function mountParking(host: HTMLElement, B: Block) {
       <label class="slider">מקומות בחניון: <b id="g-n">${fmt(garage.spaces)}</b><input type="range" id="g-sp" min="${mn}" max="${mx}" step="${st}" value="${garage.spaces}"></label>
       <div class="prow"><span class="pl">רמפה ${i + 1}</span><span class="segc">${(['in', 'out', 'two'] as RampType[]).map((t) => `<button data-t="${t}" class="${r.ramp.type === t ? 'on' : ''}">${TYPE_TXT[t]}</button>`).join('')}</span>
         <button id="g-flip" title="הפוך את כיוון הנסיעה ברמפה">⇄ כיוון</button><button id="g-del" class="danger" title="מחק את הרמפה">מחק</button></div>
-      <p class="${r.ok ? 'muted' : 'warn'} small">${r.msg || (r.closes ? '' : `ליד הרמפה נשאר נתיב ${MODE_TXT[r.surface]}. רוחב הרמפה ${fmt(r.w, 1)} מ'.`)}</p>`);
+      <p class="${r.ok ? 'muted' : 'warn'} small">${r.msg || (r.closes ? '' : `ליד הרמפה נשאר נתיב ${MODE_TXT[r.surface]}. רוחב הרמפה ${fmt(r.w, 1)} מ'.`)}</p>
+      ${garage.ramps.length > 1 ? `<label class="chk"><input type="checkbox" id="g-thr" ${garage.through ? 'checked' : ''}> מנהרה: אפשר לנסוע מתחת לרחוב מרמפה לרמפה בלי לחנות</label>` : ''}`);
+    const thr = page.pop.querySelector<HTMLInputElement>('#g-thr');
+    if (thr) thr.onchange = () => { garage!.through = thr.checked; changed(); };
     const sp = page.pop.querySelector<HTMLInputElement>('#g-sp')!;
     sp.oninput = () => { page.pop.querySelector('#g-n')!.textContent = fmt(+sp.value); };
     sp.onchange = () => { garage!.spaces = +sp.value; changed(); };
@@ -168,6 +173,21 @@ export function mountParking(host: HTMLElement, B: Block) {
     page.pop.querySelector<HTMLButtonElement>('#g-del')!.onclick = () => { garage!.ramps.splice(i, 1); if (!garage!.ramps.length) garage = null; selRamp = -1; closePop(page); changed(); };
     page.pop.querySelector<HTMLButtonElement>('.x')!.onclick = () => { selRamp = -1; closePop(page); };
   }
+  /** A small chooser on the street: the two one-way directions, two-way, or pedestrians only. */
+  function chooseMode(id: PointId) {
+    const p = mid(id), px = page.map.X(p[0]) / page.map.dpr, py = page.map.Y(p[1]) / page.map.dpr;
+    const al = allowed(id), cur = modes[id];
+    const label = (m: Mode) => m === 'fwd' || m === 'back' ? `${arrowFor(id, m)} ${dirWord(id, m)}` : m === 'two' ? '⇄ דו-סטרי' : '🚶 הולכי רגל בלבד';
+    openPop(page, px, py, `<h3>${pointName(B, id)}</h3><div class="choose">${(['fwd', 'back', 'two', 'none'] as Mode[]).map((m) => `<button data-m="${m}" class="${m === cur ? 'on' : ''}" ${al.includes(m) ? '' : 'disabled title="אין מספיק רוחב"'}>${label(m)}</button>`).join('')}</div>
+      <p class="muted small">${GC?.segs.includes(segsOf(B, id)[0].id) ? 'גם ברחוב להולכי רגל אפשר לרדת לחניון מהצומת, וללכת לאורך כל הרחוב.' : 'רחוב להולכי רגל בלבד נהיה מדרכה אחת רחבה.'}</p>`);
+    page.pop.querySelectorAll<HTMLButtonElement>('[data-m]').forEach((b) => (b.onclick = () => {
+      modes = { ...modes, [id]: b.dataset.m as Mode };
+      for (const seg of segsOf(B, id)) { const n = parkingSides(B, seg, modes[id]) ?? 0; const x = paint[seg.id]; if (n >= 1 && !x.L.length && !x.R.length) x.R = [[END, seg.len - END]]; if (n >= 2 && !x.L.length) x.L = [[END, seg.len - END]]; }
+      msg = ''; closePop(page); changed();
+    }));
+  }
+  const arrowFor = (id: PointId, m: Mode) => { const w = dirWord(id, m); return w.includes('צפונ') ? '↑' : w.includes('דרומ') ? '↓' : w.includes('מזרח') ? '→' : '←'; };
+
   /** Keep a ramp inside its segment and between the allowed lengths, in its drawing direction. */
   function clampRamp(r: Ramp, seg: Seg): Ramp {
     const dirn = r.s1 >= r.s0 ? 1 : -1;
@@ -228,8 +248,8 @@ export function mountParking(host: HTMLElement, B: Block) {
     if (garage?.exits?.length && exitAt(w) >= 0) return { html: 'מדרגות לחניון' };
     return null;
   };
-  function dirWord(id: PointId): string {
-    const seg = segsOf(B, id)[0], q2 = at(seg.poly, seg.len / 2), m = effMode(B, seg, modes[id]);
+  function dirWord(id: PointId, mm?: Mode): string {
+    const seg = segsOf(B, id)[0], q2 = at(seg.poly, seg.len / 2), m = mm ?? effMode(B, seg, modes[id]);
     let ang = Math.atan2(q2.dy, q2.dx) * 180 / Math.PI; if (m === 'back') ang += 180;
     ang = ((ang % 360) + 360) % 360;
     return ['מזרחה', 'צפון-מזרחה', 'צפונה', 'צפון-מערבה', 'מערבה', 'דרום-מערבה', 'דרומה', 'דרום-מזרחה'][Math.round(ang / 45) % 8];
@@ -239,12 +259,7 @@ export function mountParking(host: HTMLElement, B: Block) {
     const w = world(e);
     if (tool === 'dir') {
       const id = pointAt(w);
-      if (id) {
-        const al = allowed(id), i = al.indexOf(modes[id]);
-        modes = { ...modes, [id]: al[(i + 1) % al.length] };
-        for (const seg of segsOf(B, id)) { const n = parkingSides(B, seg, modes[id]) ?? 0; const x = paint[seg.id]; if (n >= 1 && !x.L.length && !x.R.length) x.R = [[END, seg.len - END]]; if (n >= 2 && !x.L.length) x.L = [[END, seg.len - END]]; }
-        msg = ''; changed();
-      }
+      if (id) chooseMode(id);
       return;
     }
     if (tool === 'garage') {
@@ -285,7 +300,7 @@ export function mountParking(host: HTMLElement, B: Block) {
     if (rdrag) {
       const d = rdrag; rdrag = null;
       if (d.kind === 'exit') {
-        const { G } = walkNet(B), a = snap(G, garage!.exits![d.i], ['sidewalk', 'lev']);
+        const { G } = walkNet(B, ped), a = snap(G, garage!.exits![d.i], ['sidewalk', 'lev']);
         if (a) garage!.exits![d.i] = a.p;
         changed(); return;
       }
@@ -325,8 +340,8 @@ export function mountParking(host: HTMLElement, B: Block) {
 
   // ---------- garage pieces on the map ----------
   life.onCar = (r, v) => {
-    if (r.d === 'GAR') { v.col = COL.garage; v.onEnd = () => { park.garage.occ = Math.min(park.garage.cap, park.garage.occ + 1); }; }
-    if (r.o === 'GAR') { v.col = COL.garage; park.garage.occ = Math.max(0, park.garage.occ - 1); }
+    if (r.d === ge.sink) { v.col = COL.garage; v.onEnd = () => { park.garage.occ = Math.min(park.garage.cap, park.garage.occ + 1); }; }
+    if (r.o === ge.sink) { v.col = COL.garage; park.garage.occ = Math.max(0, park.garage.occ - 1); }
   };
   function drawRamps() {
     const m = page.map, c = m.ctx;
@@ -359,9 +374,17 @@ export function mountParking(host: HTMLElement, B: Block) {
       if (tool === 'garage') for (const s of [0, L]) { const q2 = at(r.line, s); c.fillStyle = i === selRamp ? '#1f5fbf' : '#fff'; c.strokeStyle = '#1f5fbf'; c.lineWidth = 2 * m.dpr; c.beginPath(); c.arc(m.X(q2.x), m.Y(q2.y), 5.5 * m.dpr, 0, Math.PI * 2); c.fill(); c.stroke(); }
     }
   }
+  /** The tunnel under the street, a faint dashed band. */
+  function drawTunnel() {
+    if (!ge.tunnel) return;
+    const m = page.map, c = m.ctx;
+    c.save(); c.setLineDash([8 * m.dpr, 6 * m.dpr]); c.lineCap = 'round';
+    c.strokeStyle = 'rgba(43,47,54,.35)'; c.lineWidth = 5 * m.scale; m.path(ge.tunnel); c.stroke();
+    c.restore();
+  }
   function drawGarageWalk() {
     if (!gw || !gw.edges.size) return;
-    const m = page.map, c = m.ctx, { G } = walkNet(B);
+    const m = page.map, c = m.ctx, { G } = walkNet(B, ped);
     c.strokeStyle = 'rgba(232,89,12,.32)'; c.lineCap = 'round'; c.lineJoin = 'round';
     for (const [e, f] of gw.edges) { c.lineWidth = Math.min(12, 1.5 + f / 12) * m.dpr; m.path(G.edges[e].poly.pts); c.stroke(); }
   }
@@ -423,6 +446,7 @@ export function mountParking(host: HTMLElement, B: Block) {
         ctx.beginPath(); ctx.moveTo(m.X(p0.x), m.Y(p0.y)); ctx.lineTo(m.X(p1.x), m.Y(p1.y)); ctx.stroke();
       }
     }
+    drawTunnel();
     drawRamps();
     drawGarageWalk();
     park.draw(m);

@@ -2,7 +2,7 @@
 // The ramp takes width from the street: a one-way ramp (3.5 m) can leave a surface lane next to it, a
 // two-way ramp (6 m) on a narrow street closes the surface to through traffic. The garage adds car trips
 // (part of them new, "induced" by the extra parking) and people walking between its stairs and homes.
-import { mkPoly, offset, at, type Pt, type Poly } from '../engine/geom';
+import { mkPoly, offset, at, cut, type Pt, type Poly } from '../engine/geom';
 import type { Block, Seg, Mode } from './block';
 import { stripOffsets } from './block';
 import type { Arc, OD, Result } from './assign';
@@ -14,7 +14,11 @@ import { baseGraph, allPairs, doors, snap, anchorTime, pathEdges, type Graph, ty
 export type RampType = 'in' | 'out' | 'two';
 /** A ramp drawn on a segment, s0 -> s1 in metres along the segment (a -> b); cars drive s0 -> s1. */
 export interface Ramp { seg: string; s0: number; s1: number; type: RampType }
-export interface Garage { spaces: number; ramps: Ramp[]; exits?: Pt[] }
+export interface Garage {
+  spaces: number; ramps: Ramp[]; exits?: Pt[];
+  /** cars may also drive through: down one ramp, along the tunnel under the street, up another */
+  through?: boolean;
+}
 export interface GarageCfg {
   segs: string[]; spaces: [number, number, number, number];
   /** car movements (in + out) per space in the peak hour */
@@ -39,6 +43,10 @@ export interface RampEval {
 export interface GarageEval extends GarageIn {
   ramps: RampEval[]; canIn: boolean; canOut: boolean;
   entries: number; exits: number; induced: number; rampCap: number; queue: boolean; msg: string;
+  /** the node trips to the garage end at ('GAR', or 'GARP' when the tunnel lets cars through 'GAR') */
+  sink: string;
+  /** the tunnel under the street between the ramps (when through is on and possible) */
+  tunnel: Pt[] | null;
 }
 
 const KMH = (v: number) => v / 3.6;
@@ -48,8 +56,9 @@ export function evalGarage(B: Block, g: Garage | null, modes: Record<PointId, Mo
   const cfg = garageCfg(B);
   const surf = new Map<string, RampSurf>();
   setRamps(B, surf); // filled below; the strips of a segment with a ramp read it
-  const out: GarageEval = { ramps: [], arcs: [], od: [], active: false, diverted: 0, dwell: cfg?.dwell ?? 0.75, canIn: false, canOut: false, entries: 0, exits: 0, induced: 0, rampCap: 0, queue: false, msg: '' };
+  const out: GarageEval = { ramps: [], arcs: [], od: [], gates: [], active: false, diverted: 0, dwell: cfg?.dwell ?? 0.75, canIn: false, canOut: false, entries: 0, exits: 0, induced: 0, rampCap: 0, queue: false, msg: '', sink: 'GAR', tunnel: null };
   if (!cfg || !g || !g.ramps.length) return out;
+  const bottoms: { k: number; seg: Seg; s: number; type: RampType }[] = [];
   for (const [k, r0] of g.ramps.entries()) {
     const seg = B.byId.get(r0.seg);
     if (!seg) continue;
@@ -57,20 +66,23 @@ export function evalGarage(B: Block, g: Garage | null, modes: Record<PointId, Mo
     const r: Ramp = { ...r0 };
     const two = r.type === 'two', w = two ? cfg.rampW.two : cfg.rampW.one;
     let dir: 'fwd' | 'back' = r.s1 >= r.s0 ? 'fwd' : 'back';
-    if (two) {
-      // a two-way ramp starts at a street end: its mouth snaps to the nearer junction
-      const len = Math.abs(r.s1 - r.s0), atA = Math.min(r.s0, r.s1) < L - Math.max(r.s0, r.s1);
-      r.s0 = atA ? 0 : L; r.s1 = atA ? len : L - len; dir = atA ? 'fwd' : 'back';
+    const plaza = mode === 'none';
+    if (two || plaza) {
+      // a two-way ramp, or any ramp under a street kept for pedestrians, starts at a junction:
+      // its mouth snaps to the nearer end of the segment and the ramp runs in under the street
+      const len = Math.abs(r.s1 - r.s0), mouth0 = r.type === 'out' ? r.s1 : r.s0, atA = mouth0 < L / 2;
+      if (r.type === 'out') { r.s1 = atA ? 0 : L; r.s0 = atA ? len : L - len; dir = atA ? 'back' : 'fwd'; }
+      else { r.s0 = atA ? 0 : L; r.s1 = atA ? len : L - len; dir = atA ? 'fwd' : 'back'; }
     }
     let ok = true, msg = '', surface: Mode = mode, closes = false;
     const left = carr - w, need = lanesWidth(mode);
-    if (!two && mode === 'none') { ok = false; msg = 'הקטע סגור לרכב: פתחו אותו או בחרו כניסה דו-סטרית'; }
-    else if (!two && mode !== 'two' && mode !== dir) { ok = false; msg = 'הרמפה נגד כיוון הרחוב: הפכו את אחד מהם'; }
-    if (left + 1e-6 >= need) surface = mode;
+    if (!two && !plaza && mode !== 'two' && mode !== dir) { ok = false; msg = 'הרמפה נגד כיוון הרחוב: הפכו את אחד מהם'; }
+    if (plaza) { surface = 'none'; msg = 'הרמפה יורדת מהצומת אל מתחת לרחוב, והרחוב נשאר להולכי רגל'; }
+    else if (left + 1e-6 >= need) surface = mode;
     else if (!two && left + 1e-6 >= lanesWidth('fwd') && ok) { surface = dir; msg = msg || 'ליד הרמפה נשאר נתיב אחד, אז הקטע נהיה חד-סטרי'; }
     else { surface = 'none'; closes = true; msg = msg || (two ? 'ברוחב הזה כניסה דו-סטרית סוגרת את הקטע לתנועה עוברת' : 'אין רוחב לנתיב ליד הרמפה: הקטע נסגר לתנועה עוברת'); }
     // the ramp keeps to the right of its driving direction, or takes the whole carriageway
-    const side: Side | 'C' = closes && two ? 'C' : dir === 'fwd' ? 'R' : 'L';
+    const side: Side | 'C' = (closes && two) || plaza ? 'C' : dir === 'fwd' ? 'R' : 'L';
     const from = Math.min(r.s0, r.s1), to = Math.max(r.s0, r.s1);
     surf.set(seg.id, { side, w, from, to, mode: surface, closes });
     const ss = modeStrips(B, seg, mode), offs = stripOffsets(ss), ri = ss.findIndex((x) => x.kind === 'ramp');
@@ -79,6 +91,7 @@ export function evalGarage(B: Block, g: Garage | null, modes: Record<PointId, Mo
     const mouth = r.type === 'out' ? r.s1 : r.s0, bottom = r.type === 'out' ? r.s0 : r.s1;
     out.ramps.push({ ramp: r, seg, ok, msg, dir, side, off, w, closes, surface, mouth, bottom, line });
     if (!ok) continue;
+    bottoms.push({ k, seg, s: bottom, type: r.type });
     const rl = Math.abs(r.s1 - r.s0), up = dir === 'fwd' ? seg.a : seg.b, down = dir === 'fwd' ? seg.b : seg.a;
     const laneOff = laneOffsetFor(B, seg, mode, dir);
     if (r.type === 'in' || two) {
@@ -102,6 +115,21 @@ export function evalGarage(B: Block, g: Garage | null, modes: Record<PointId, Mo
     }
   }
   out.active = out.canIn && out.canOut;
+  // the tunnel: cars may drive from an entry ramp to an exit ramp under the street. GAR becomes a junction
+  // underground, and trips to the garage end in its parking (GARP)
+  if (g.through && out.active) {
+    const ins = bottoms.filter((b) => b.type !== 'out'), outs = bottoms.filter((b) => b.type !== 'in');
+    const pair = ins.flatMap((a) => outs.filter((b) => b.k !== a.k).map((b) => [a, b] as const))[0];
+    if (pair) {
+      out.tunnel = tunnelLine(B, cfg, pair[0], pair[1]);
+      const half = (out.tunnel ? mkPoly(out.tunnel).len : 0) / 2 / KMH(30);
+      for (const a of out.arcs) a.t0 += half;
+      const P0 = out.tunnel?.[0] ?? [0, 0];
+      out.arcs.push(garArc('garP+', null, 'GAR', 'GARP', [P0, [P0[0] + 0.5, P0[1]]], 10, 3), garArc('garP-', null, 'GARP', 'GAR', [[P0[0] + 0.5, P0[1]], P0], 10, 3));
+      out.sink = 'GARP';
+    } else out.msg = out.msg || 'למנהרה צריך רמפת כניסה ורמפת יציאה נפרדות';
+  }
+  out.gates = [out.sink];
   out.msg = out.ramps.find((x) => !x.ok)?.msg ?? (!out.canIn && out.canOut ? 'אין כניסה לחניון: ציירו גם רמפת כניסה' : out.canIn && !out.canOut ? 'אין יציאה מהחניון: ציירו גם רמפת יציאה' : '');
   if (!out.active) return out;
   const E = (g.spaces * cfg.turnover) / 2;
@@ -111,13 +139,38 @@ export function evalGarage(B: Block, g: Garage | null, modes: Record<PointId, Mo
   const inLanes = out.ramps.filter((x) => x.ok && x.ramp.type !== 'out').length;
   out.rampCap = inLanes * cfg.laneCap;
   out.queue = E > out.rampCap;
-  out.od = garageOD(B, E);
+  out.od = garageOD(B, E, out.sink);
   return out;
 }
 
-function garArc(id: string, parent: Seg, from: string, to: string, pts: Pt[], t0: number, rank: number): Arc {
+/** The tunnel's line: along the street's axis from one ramp's bottom to the other's, through the segments between. */
+function tunnelLine(B: Block, cfg: GarageCfg, a: { seg: Seg; s: number }, b: { seg: Seg; s: number }): Pt[] | null {
+  const segs = cfg.segs.map((id) => B.byId.get(id)!).filter(Boolean);
+  // breadth-first over the garage street's segments from a.seg to b.seg
+  const prev = new Map<Seg, { from: Seg; node: string } | null>([[a.seg, null]]);
+  const q = [a.seg];
+  while (q.length) {
+    const s = q.shift()!;
+    if (s === b.seg) break;
+    for (const n of segs) if (!prev.has(n) && (n.a === s.a || n.a === s.b || n.b === s.a || n.b === s.b)) { prev.set(n, { from: s, node: [s.a, s.b].find((x) => x === n.a || x === n.b)! }); q.push(n); }
+  }
+  if (!prev.has(b.seg)) return null;
+  const chain: { seg: Seg; enter?: string }[] = [];
+  for (let s: Seg | undefined = b.seg; s; ) { const p = prev.get(s); chain.unshift({ seg: s, enter: p?.node }); s = p?.from; }
+  const pts: Pt[] = [];
+  chain.forEach((c, i) => {
+    const exit = chain[i + 1]?.enter;
+    const s0 = i === 0 ? a.s : c.enter === c.seg.a ? 0 : c.seg.len;
+    const s1 = i === chain.length - 1 ? b.s : exit === c.seg.a ? 0 : c.seg.len;
+    const piece = s0 <= s1 ? cut(c.seg.poly, s0, s1) : cut(c.seg.poly, s1, s0).reverse();
+    pts.push(...(pts.length ? piece.slice(1) : piece));
+  });
+  return pts;
+}
+
+function garArc(id: string, parent: Seg | null, from: string, to: string, pts: Pt[], t0: number, rank: number): Arc {
   const poly = mkPoly(pts);
-  const seg: Seg = { id, street: 'garage', a: from, b: to, poly, len: poly.len, parent, rank };
+  const seg: Seg = { id, street: 'garage', a: from, b: to, poly, len: poly.len, parent: parent ?? undefined, rank };
   return { id, seg, dir: 'fwd', from, to, lanes: 1, bus: false, parking: false, t0, group: 'garage' };
 }
 /** Points along a segment from s=a to s=b (either way), at a lateral offset that may vary with s. */
@@ -143,27 +196,38 @@ function laneOffsetFor(B: Block, seg: Seg, mode: Mode, dir: 'fwd' | 'back'): num
 }
 
 /** Garage trips: from every entrance (by its traffic) to the garage, and from the garage to every exit. */
-function garageOD(B: Block, E: number): OD[] {
+function garageOD(B: Block, E: number, sink: string): OD[] {
   const ins = B.cfg.arms.filter((a) => a.dir !== 'out' && (B.cfg.gateCars[a.to] ?? 0) > 0);
   const outs = B.cfg.arms.filter((a) => a.dir !== 'in');
   const wi = ins.reduce((s, a) => s + B.cfg.gateCars[a.to], 0);
   const wo = outs.reduce((s, a) => s + (B.cfg.gateCars[a.to] ?? 150), 0);
   return [
-    ...ins.map((a) => ({ o: a.to, d: 'GAR', v: (E * B.cfg.gateCars[a.to]) / wi })),
-    ...outs.map((a) => ({ o: 'GAR', d: a.to, v: (E * (B.cfg.gateCars[a.to] ?? 150)) / wo })),
+    ...ins.map((a) => ({ o: a.to, d: sink, v: (E * B.cfg.gateCars[a.to]) / wi })),
+    ...outs.map((a) => ({ o: sink, d: a.to, v: (E * (B.cfg.gateCars[a.to] ?? 150)) / wo })),
   ];
 }
 
 // ---------------- walking from the garage ----------------
-const graphs = new WeakMap<Block, { G: Graph; D: Float64Array; doors: Anchor[] }>();
-export function walkNet(B: Block) {
-  let x = graphs.get(B);
+type WalkNet = { G: Graph; D: Float64Array; doors: Anchor[] };
+const graphs = new WeakMap<Block, Map<string, WalkNet>>();
+/** The walking network (cached), with these segments turned into pedestrian plazas. */
+export function walkNet(B: Block, ped: Set<string> = new Set()) {
+  let m = graphs.get(B);
+  if (!m) { m = new Map(); graphs.set(B, m); }
+  const key = [...ped].sort().join(',');
+  let x = m.get(key);
   if (!x) {
-    const G = baseGraph(B), D = allPairs(G);
+    const G = baseGraph(B, { ped }), D = allPairs(G);
     x = { G, D, doors: doors(B, G).map((d) => snap(G, d.p, ['sidewalk', 'lev'])!).filter(Boolean) };
-    graphs.set(B, x);
+    m.set(key, x);
   }
   return x;
+}
+/** Segments of the block closed to cars on the surface. */
+export function pedSegs(B: Block, modes: Record<PointId, Mode>): Set<string> {
+  const out = new Set<string>();
+  for (const p of B.cfg.points) if (modes[p.id] === 'none') for (const s of p.segs) out.add(s);
+  return out;
 }
 
 /** Default stairs: one on each sidewalk, at the bottom of the first working ramp. */
@@ -187,8 +251,8 @@ export interface GarageWalk {
   edges: Map<number, number>;
   stairs: Anchor[];
 }
-export function garageWalk(B: Block, ge: GarageEval, exits: Pt[], carOcc: number): GarageWalk {
-  const { G, D, doors: ds } = walkNet(B);
+export function garageWalk(B: Block, ge: GarageEval, exits: Pt[], carOcc: number, ped?: Set<string>): GarageWalk {
+  const { G, D, doors: ds } = walkNet(B, ped);
   const stairs = exits.map((p) => snap(G, p, ['sidewalk', 'lev'])!).filter(Boolean);
   const people = (ge.entries + ge.exits) * carOcc;
   const edges = new Map<number, number>();
@@ -212,13 +276,13 @@ export function crossWait(carsPerHour: number, width: number): number {
   return Math.min(300, (Math.exp(v * tc) - v * tc - 1) / v);
 }
 /** The longest crossing wait on the garage's street, from the traffic result. */
-export function streetCrossWait(B: Block, r: Result): number {
+export function streetCrossWait(B: Block, r: Result, ped?: Set<string>): number {
   const cfg = garageCfg(B);
   if (!cfg) return 0;
   let w = 0;
   for (const id of cfg.segs) {
     const seg = B.byId.get(id);
-    if (!seg) continue;
+    if (!seg || ped?.has(id)) continue; // a plaza: nothing to cross
     const v = r.net.arcs.filter((a) => a.seg === seg || a.seg.parent === seg).reduce((s, a) => s + (r.flow.get(a) ?? 0), 0);
     w = Math.max(w, crossWait(v, carriageOf(B, seg)));
   }

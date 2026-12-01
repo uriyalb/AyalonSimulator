@@ -3,11 +3,13 @@ import { at, offset, reverse, type Pt } from '../engine/geom';
 import type { Block, Seg, Strip, StripKind } from '../model/block';
 import { stripOffsets, treeDots, segName } from '../model/block';
 import { junctionRadius } from './life';
+import { gardenPaths } from '../model/walk';
+import { lrtAlignment } from './lrt';
 
-export const C: Record<StripKind | 'land' | 'bld' | 'green' | 'road', string> = {
+export const C: Record<StripKind | 'land' | 'bld' | 'green' | 'road' | 'path', string> = {
   land: '#f1ede3', bld: '#e3ded4', green: '#cfe6b8', road: '#ffffff',
   sidewalk: '#faf8f3', lane: '#d6d9de', bus: '#f2c4bd', bike: '#a9dcb8', parking: '#c9cdd3', median: '#c6e0ae', planting: '#b5d79b',
-  lrt: '#cfc3d9', platform: '#e9e2f0', ramp: '#d6d9de',
+  lrt: '#cfc3d9', platform: '#e9e2f0', ramp: '#d6d9de', path: '#e8dcc0',
 };
 
 export type StripsOf = (seg: Seg) => Strip[];
@@ -87,14 +89,30 @@ export class BaseMap {
       if (r <= 0.5) continue;
       ctx.fillStyle = C.lane; ctx.beginPath(); ctx.arc(this.X(p[0]), this.Y(p[1]), r * k, 0, Math.PI * 2); ctx.fill();
     }
-    // light-rail tracks: two rails per track, sleepers implied by a darker bed
+    // walking: the promenade along a boulevard's median, and the paths through the gardens
+    ctx.strokeStyle = C.path; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     for (const seg of B.segs) {
       const ss = this.stripsOf(seg), offs = stripOffsets(ss);
-      ss.forEach((s, i) => {
-        if (s.kind !== 'lrt') return;
-        ctx.strokeStyle = 'rgba(90,70,110,.55)'; ctx.lineWidth = Math.max(1, 0.18 * k);
-        for (const g of [-0.72, 0.72]) { this.path(offset(seg.poly.pts, offs[i] + g), false, ctx); ctx.stroke(); }
-      });
+      let mi = -1;
+      ss.forEach((x, i) => { if (x.kind === 'median' && x.width >= 3 && (mi < 0 || x.width > ss[mi].width + 0.01)) mi = i; });
+      if (mi < 0) continue;
+      ctx.lineWidth = Math.min(4, ss[mi].width * 0.45) * k; this.path(offset(seg.poly.pts, offs[mi]), false, ctx); ctx.stroke();
+    }
+    ctx.lineWidth = 2.4 * k;
+    for (const w of gardenPaths(B)) { this.path(w, false, ctx); ctx.stroke(); }
+    // light-rail tracks: one continuous alignment per direction (the same line the trams run on)
+    for (const st of B.streets) {
+      const L = B.cfg.streets[st].lrt;
+      if (!L) continue;
+      for (const dir of ['fwd', 'back'] as const) {
+        const al = lrtAlignment(B, this.stripsOf, L, dir);
+        if (!al) continue;
+        ctx.strokeStyle = 'rgba(70,50,60,.6)'; ctx.lineWidth = Math.max(1, 0.16 * k);
+        for (const g of [-0.72, 0.72]) { this.path(offset(al.pts, g), false, ctx); ctx.stroke(); }
+      }
+    }
+    for (const seg of B.segs) {
+      const ss = this.stripsOf(seg), offs = stripOffsets(ss);
       const pi = ss.findIndex((s) => s.kind === 'platform');
       if (pi >= 0) {
         const A = offset(seg.poly.pts, offs[pi] + ss[pi].width / 2), Bp = offset(seg.poly.pts, offs[pi] - ss[pi].width / 2);

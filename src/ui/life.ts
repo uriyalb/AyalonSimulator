@@ -1,6 +1,7 @@
 // Street life for the map: cars on the assignment's routes, buses on their lines, trams on the light rail,
 // cyclists along streets and pedestrians on walking trips. Purely illustrative.
-import { mkPoly, offset, reverse, cut, at, bezier, type Pt, type Poly } from '../engine/geom';
+import { mkPoly, offset, reverse, cut, at, hermite, roundCorners, distToPoly, type Pt, type Poly } from '../engine/geom';
+import { lrtAlignment } from './lrt';
 import type { Block, Seg, Strip, StreetSet, StreetId } from '../model/block';
 import { stripOffsets, isGarage } from '../model/block';
 import type { Result, Arc } from '../model/assign';
@@ -59,13 +60,38 @@ export class Life {
   }
   randomAnchor(): Anchor { return this.anchors[Math.floor(rand() * this.anchors.length)]; }
 
-  setResult(r: Result) { this.res = r; this.legs.clear(); this.conns.clear(); this.radius.clear(); this.traffic.clear(); }
+  /** Vehicles from before the last change: they finish their trips on the old geometry, so nothing vanishes. */
+  retiring: Traffic | null = null;
+  setResult(r: Result) { this.res = r; this.refresh(); }
+  removeVeh(v: Veh) { this.traffic.remove(v); this.retiring?.remove(v); }
   /** Geometry changed without a new traffic result (e.g. a lane moved). */
-  refresh() { this.legs.clear(); this.conns.clear(); this.radius.clear(); this.traffic.clear(); }
+  refresh() {
+    this.legs.clear(); this.conns.clear(); this.radius.clear();
+    if (this.traffic.vehs.length) {
+      const old = this.traffic;
+      if (this.retiring) for (const v of this.retiring.vehs) old.vehs.push(v); // rare: two changes in a row
+      this.retiring = old;
+    }
+    const t = this.traffic.t;
+    this.traffic = new Traffic(); this.traffic.t = t;
+  }
 
   rad(node: string) {
     let r = this.radius.get(node);
-    if (r === undefined) { r = this.B.nodes.has(node) ? junctionRadius(this.B, this.stripsOf, node) : 0; this.radius.set(node, r); }
+    // far enough from the node that every turn is an arc a car can drive, not a pivot: past the
+    // junction's carriageway, at least 4.5 m, and 2.5 m beyond the outermost lane
+    if (r === undefined) {
+      r = 0;
+      if (this.B.nodes.has(node) && !this.B.gates.has(node)) {
+        let lane = 0;
+        for (const s of this.B.segs) if (s.a === node || s.b === node) {
+          const ss = this.stripsOf(s), offs = stripOffsets(ss);
+          ss.forEach((x, i) => { if (x.kind === 'lane' || x.kind === 'bus' || x.kind === 'ramp') lane = Math.max(lane, Math.abs(offs[i]) + x.width / 2); });
+        }
+        r = Math.max(4.5, junctionRadius(this.B, this.stripsOf, node), lane + 2.5);
+      }
+      this.radius.set(node, r);
+    }
     return r;
   }
 
@@ -75,7 +101,12 @@ export class Life {
     if (isGarage(a.seg)) {
       const key = `${a.id}:g`;
       let l = this.legs.get(key);
-      if (!l) { const p = a.seg.poly; l = { poly: mkPoly(cut(p, this.rad(a.from), p.len - this.rad(a.to))) }; this.legs.set(key, l); }
+      if (!l) {
+        const p = a.seg.poly, park = a.to === 'GARP' || a.from === 'GARP';
+        // down a ramp the car fades into the dark; up a ramp it appears; the parking itself is out of sight
+        l = { poly: mkPoly(cut(p, this.rad(a.from), p.len - this.rad(a.to))), under: park, fadeOut: a.to === 'GAR' ? 14 : undefined, fadeIn: a.from === 'GAR' ? 14 : undefined };
+        this.legs.set(key, l);
+      }
       return { leg: l, arc: key };
     }
     const ss = this.stripsOf(a.seg), offs = stripOffsets(ss);
@@ -89,7 +120,7 @@ export class Life {
     const key = `${a.id}:${i}`;
     let l = this.legs.get(key);
     if (!l) {
-      const o = offset(a.seg.poly.pts, offs[i]);
+      const o = roundCorners(offset(a.seg.poly.pts, offs[i]), 8);
       const full = mkPoly(a.dir === 'back' ? reverse(o) : o);
       const p = mkPoly(cut(full, this.rad(a.from), full.len - this.rad(a.to)));
       const ap = res.appr.get(a), C = this.B.cfg.assumptions.cycle;
@@ -111,8 +142,13 @@ export class Life {
           const p0 = prev.leg.poly, p1 = k!.leg.poly;
           const a0 = at(p0, p0.len), a1 = at(p1, 0);
           const gap = Math.hypot(a1.x - a0.x, a1.y - a0.y);
-          const pts = gap < 0.5 ? [[a0.x, a0.y], [a1.x, a1.y]] as Pt[] : bezier(a0, a1, Math.max(4, Math.ceil(gap / 2)));
-          c = { poly: mkPoly(pts), conn: true };
+          const pts = gap < 0.5 ? [[a0.x, a0.y], [a1.x, a1.y]] as Pt[] : hermite(a0, a1);
+          // a link out of the underground node is the tunnel: not drawn
+          // comfortable speed through the curve: lateral acceleration about 2 m/s²
+          let turn = Math.abs(Math.atan2(a0.dx * a1.dy - a0.dy * a1.dx, a0.dx * a1.dx + a0.dy * a1.dy));
+          const poly = mkPoly(pts), R = turn > 0.05 ? poly.len / turn : Infinity;
+          c = { poly, conn: true, under: arcs[j - 1].to === 'GAR', vmax: Math.max(3, Math.sqrt(2 * R)) };
+          void (turn = 0);
           this.conns.set(key, c);
         }
         out.push(c);
@@ -163,6 +199,7 @@ export class Life {
       this.walkers.add(r.pts, r.stops);
     }
     this.traffic.step(dt); this.walkers.step(dt); this.riders.step(dt);
+    if (this.retiring) { this.retiring.step(dt); if (!this.retiring.vehs.length) this.retiring = null; }
   }
 
   // ---------------- light rail ----------------
@@ -186,42 +223,42 @@ export class Life {
       const t = (this.tramClock.get(dir) ?? (dir === 'fwd' ? h * 0.3 : h * 0.8)) - dt;
       this.tramClock.set(dir, t > 0 ? t : t + h);
       if (t > 0) continue;
-      const path = dir === 'fwd' ? L.path : [...L.path].reverse();
-      const arcs = this.tramArcs(path);
-      const legs = this.route(arcs as Arc[], 'tram');
-      if (!legs.length) continue;
-      const si = arcs.findIndex((a) => a.seg.id === L.station.seg);
-      const li = si * 2, sp = Math.min(L.station.s! + L.station.len, arcs[si]?.seg.len ?? 0);
-      const leg = legs[li], s = leg ? Math.max(5, Math.min(leg.poly.len - 1, (arcs[si].dir === 'fwd' ? sp : arcs[si].seg.len - L.station.s!) - this.rad(arcs[si].from))) : 0;
+      const leg = this.tramLeg(L, dir);
+      if (!leg || !L.station.p) continue;
+      // the front stops at the far end of the platform in the direction of travel
+      const sp = distToPoly(leg.poly, L.station.p[0], L.station.p[1]).s;
+      const s = Math.max(5, Math.min(leg.poly.len - 1, dir === 'fwd' ? sp + L.station.len : sp));
       const off = Math.round((f.off / 2 / f.perHour) * 0.5);
-      this.traffic.add(legs, 'tram', 11, {
+      this.traffic.add([leg], 'tram', 11, {
         len: L.vehLen, col: L.color, ignoreRed: true,
-        stopAt: leg ? { i: li, s, wait: L.dwell, onArrive: () => { this.alight(S, off); this.count.trams++; }, onLeave: () => { this.waiting = Math.max(0, this.waiting - Math.round((f.on / 2 / f.perHour) * 0.5)); } } : undefined,
+        stopAt: { i: 0, s, wait: L.dwell, onArrive: () => { this.alight(S, off); this.count.trams++; }, onLeave: () => { this.waiting = Math.max(0, this.waiting - Math.round((f.on / 2 / f.perHour) * 0.5)); } },
       });
     }
   }
-  /** Tram arcs: the street's segments in the path (and the arms beyond), built from the network geometry. */
-  private tramArcs(path: string[]): Arc[] {
-    const out: Arc[] = [];
-    for (let i = 1; i < path.length; i++) {
-      const a = path[i - 1], b = path[i];
-      const seg = this.B.segs.find((s) => (s.a === a && s.b === b) || (s.a === b && s.b === a));
-      if (!seg) continue;
-      const dir = seg.a === a ? 'fwd' : 'back';
-      out.push({ id: `lrt:${seg.id}:${dir}`, seg, dir, from: a, to: b, lanes: 0, bus: false, parking: false, t0: 0, group: 'lrt' });
-    }
-    return out;
+  /** One continuous leg along the track (see lrt.ts), cached until the geometry changes. */
+  private tramLeg(L: NonNullable<Block['cfg']['streets'][string]['lrt']>, dir: 'fwd' | 'back'): Leg | null {
+    const key = `lrt:${dir}`;
+    let l = this.legs.get(key);
+    if (!l) { const p = lrtAlignment(this.B, this.stripsOf, L, dir); if (!p) return null; l = { poly: p }; this.legs.set(key, l); }
+    return l;
   }
   private platformExit(S: NonNullable<ReturnType<Life['stationOf']>>): Anchor | null {
     const p = S.L.station.p;
     return p ? snap(this.G, p, ['sidewalk']) : null;
   }
+  /** People getting off: along the platform to its end at the junction, then on the sidewalks. */
   private alight(S: NonNullable<ReturnType<Life['stationOf']>>, n: number) {
-    const from = this.platformExit(S), p = S.L.station.p;
-    if (!from || !p) return;
+    const from = this.platformExit(S), L = S.L;
+    if (!from || !L.station.seg) return;
+    const seg = this.B.byId.get(L.station.seg)!, ss = this.stripsOf(seg), offs = stripOffsets(ss), pi = ss.findIndex((x) => x.kind === 'platform');
+    if (pi < 0) return;
+    const onPlat = (s: number, lat = 0): Pt => { const q = at(seg.poly, Math.max(0, Math.min(seg.len, s))), o = offs[pi] + lat; return [q.x - q.dy * o, q.y + q.dx * o]; };
+    const s0 = L.station.s!, end = onPlat(s0 + 1);
     for (let i = 0; i < n; i++) {
       const b = this.randomAnchor(), r = routeWalk(this.G, this.D, from, b, rand);
-      this.walkers.add([[p[0] + (rand() - 0.5) * 4, p[1] + (rand() - 0.5) * 4], ...r.pts], r.stops.map((x) => ({ ...x, s: x.s + 8 })), COL.tram);
+      const start = onPlat(s0 + 3 + rand() * (L.station.len - 6), (rand() - 0.5) * 1.6);
+      const lead = Math.hypot(end[0] - start[0], end[1] - start[1]) + Math.hypot(r.pts[0][0] - end[0], r.pts[0][1] - end[1]);
+      this.walkers.add([start, end, ...r.pts], r.stops.map((x) => ({ ...x, s: x.s + lead })), COL.tram, undefined, 0);
       this.count.alighted++;
     }
   }
@@ -250,7 +287,8 @@ export class Life {
       if (i < 0) { i = back ? ss.findIndex((s) => s.kind === 'lane' || s.kind === 'bus') : ss.length - 1 - [...ss].reverse().findIndex((s) => s.kind === 'lane' || s.kind === 'bus'); off = i >= 0 && i < ss.length ? offs[i] + (back ? 1 : -1) : 0; }
       pts.push(...offset(seg.poly.pts, off));
     }
-    return mkPoly(back ? reverse(pts) : pts);
+    const sm = roundCorners(pts, 4);
+    return mkPoly(back ? reverse(sm) : sm);
   }
 
   /** A red or green bar at every signalised stop line that vehicles use. */
@@ -264,7 +302,7 @@ export class Life {
     }
   }
 
-  draw(m: BaseMap) { this.walkers.draw(m); this.riders.draw(m); this.drawPlatform(m); this.traffic.draw(m); }
+  draw(m: BaseMap) { this.walkers.draw(m); this.riders.draw(m); this.drawPlatform(m); this.retiring?.draw(m); this.traffic.draw(m); }
 
   /** Pre-run so the map looks alive from the first frame. */
   warm(sec = 60) { for (let t = 0; t < sec; t += 0.25) this.step(0.25); }

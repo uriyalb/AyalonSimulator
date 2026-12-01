@@ -5,7 +5,7 @@ import { buildBlock, cloneSet, sidewalk, fits, treeDots, strips, carriage, width
 import { evalGarage, streetCrossWait, crossWait } from '../src/model/garage';
 import { assign, specFromSettings } from '../src/model/assign';
 import { parking, todayModes, defaultPaint, points } from '../src/model/parking';
-import { baseGraph, evaluate } from '../src/model/walk';
+import { baseGraph, evaluate, allPairs } from '../src/model/walk';
 
 const load = (id: string): Block => buildBlock(JSON.parse(readFileSync(`blocks/${id}/network.json`, 'utf8')) as RawNetwork, JSON.parse(readFileSync(`blocks/${id}/simple.json`, 'utf8')) as SimpleCfg);
 
@@ -218,5 +218,48 @@ describe('cross-section layout', () => {
     expect(carriage(c, s2).some((x) => x.kind === 'parking')).toBe(false);
     const s3 = { ...TODAY.bz, layout: carriage(c, TODAY.bz), busFwd: true };
     expect(carriage(c, s3).filter((x) => x.kind === 'bus' && x.dir === 'fwd').length).toBe(1);
+  });
+});
+
+describe('walking through gardens and along boulevards', () => {
+  for (const id of ['hissin', 'nevim', 'eran']) it(`${id}: garden paths and promenades join the network`, () => {
+    const Bk = load(id), G = baseGraph(Bk);
+    const garden = G.edges.filter((e) => e.kind === 'garden'), prom = G.edges.filter((e) => e.kind === 'promenade');
+    expect(garden.length).toBeGreaterThan(0);
+    expect(prom.length).toBeGreaterThan(0);
+    // every garden and promenade edge reaches a sidewalk
+    const D = allPairs(G), N = G.nodes.length, side = G.edges.find((e) => e.kind === 'sidewalk')!;
+    for (const e of [...garden, ...prom]) expect(D[e.a * N + side.a]).toBeLessThan(Infinity);
+  });
+  it('a pedestrian-only segment becomes one plaza walkway without crossings over it', () => {
+    const N = load('nevim'), seg = N.byId.get('yez30')!;
+    const G = baseGraph(N, { ped: new Set([seg.id]) });
+    expect(G.edges.filter((e) => e.kind === 'lev' && e.street === 'יחזקאל').length).toBeGreaterThan(0);
+    expect(evaluate(N, G, []).cross).toBeLessThanOrEqual(evaluate(N, baseGraph(N), []).cross + 1e-9);
+  });
+});
+
+describe('Yehezkel for pedestrians with a tunnel (Nevi\'im)', () => {
+  const N = load('nevim'), trees = treeDots(N.raw);
+  const sc = (N.cfg as unknown as { questions: { parking: { scenarios: { id: string; modes: Record<string, 'none'>; garage: Parameters<typeof evalGarage>[1] }[] } } }).questions.parking.scenarios.find((s) => s.id === 'tunnel')!;
+  const modes = { ...todayModes(N), ...sc.modes };
+  it('ramps on pedestrian segments start at a junction; the tunnel joins them underground', () => {
+    const ge = evalGarage(N, sc.garage, modes);
+    expect(ge.active).toBe(true);
+    for (const r of ge.ramps) { expect(r.ok).toBe(true); expect(Math.min(r.mouth, r.seg.len - r.mouth)).toBeLessThan(1e-6); }
+    expect(ge.sink).toBe('GARP');
+    expect(ge.tunnel!.length).toBeGreaterThan(2);
+    const r = parking(N, modes, 0.95, defaultPaint(N, modes), trees, ge);
+    expect(r.traffic.unserved).toBeLessThan(1);
+    expect(r.traffic.net.gates.has('GAR')).toBe(false);
+    for (const [node, ins] of r.traffic.net.byNode) {
+      if (r.traffic.net.gates.has(node)) continue;
+      const vin = ins.reduce((s, a) => s + (r.traffic.flow.get(a) ?? 0), 0);
+      const vout = (r.traffic.net.out.get(node) ?? []).reduce((s, a) => s + (r.traffic.flow.get(a) ?? 0), 0);
+      expect(Math.abs(vin - vout)).toBeLessThan(1);
+    }
+    // the pedestrian segments carry no cars on the surface
+    for (const id of ['yez30', 'yez40']) expect(r.traffic.net.arcs.filter((a) => a.seg.id === id).length).toBe(0);
+    evalGarage(N, null, todayModes(N));
   });
 });

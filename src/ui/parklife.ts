@@ -91,7 +91,7 @@ export class ParkLife {
         b.held = true;
         v.stopAt = {
           i: e.i, s: e.s, wait: 0.8,
-          onLeave: () => { b.held = false; b.occ = true; b.pulse = 1; b.pcol = COL.search; this.stats.parkedTotal++; this.life.traffic.remove(v); },
+          onLeave: () => { b.held = false; b.occ = true; b.pulse = 1; b.pcol = COL.search; this.stats.parkedTotal++; this.life.removeVeh(v); },
         };
         break;
       }

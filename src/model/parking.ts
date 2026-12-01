@@ -155,7 +155,7 @@ function dijkstra(net: Net, starts: Arc[], goal: (a: Arc) => boolean, B: Block):
     if (goal(a)) { const p = [a]; let x = a; while (prev.has(x)) { x = prev.get(x)!; p.unshift(x); } return p; }
     if (net.gates.has(a.to)) continue;
     for (const n of net.out.get(a.to) ?? []) {
-      if (n.lanes <= 0 || n.seg === a.seg) continue;
+      if (n.lanes <= 0 || n.seg === a.seg || (n.seg.parent && n.seg.parent === a.seg.parent)) continue;
       const d = dist.get(a)! + n.seg.len;
       if (!dist.has(n) || d < dist.get(n)!) { dist.set(n, d); prev.set(n, a); q.push(n); }
     }
@@ -176,11 +176,11 @@ export interface ParkingResult {
   occ: number;
 }
 /** What the garage adds to a parking evaluation (from garage.ts). */
-export interface GarageIn { arcs: Arc[]; od: OD[]; active: boolean; diverted: number; dwell: number }
+export interface GarageIn { arcs: Arc[]; od: OD[]; gates: string[]; active: boolean; diverted: number; dwell: number; sink?: string }
 
 export function parking(B: Block, modes: Record<PointId, Mode>, occupancy0: number, paint: Paint, trees: Pt[], garage?: GarageIn | null): ParkingResult {
   const g = garage?.active ? garage : null;
-  const net = buildNet(B, specFor(B, modes), g?.arcs);
+  const net = buildNet(B, specFor(B, modes), g?.arcs, g?.gates);
   const entries = B.cfg.arms.filter((a) => a.dir !== 'out').map((a) => a.to);
   const spaces = new Map<Seg, { side: Side; s: number }[]>();
   for (const id of points(B)) for (const seg of segsOf(B, id)) {
@@ -238,13 +238,13 @@ export function parking(B: Block, modes: Record<PointId, Mode>, occupancy0: numb
       cruise += e * ww; giveUp += pNone * ww; w += ww;
     }
   }
-  const r = assign(B, B.today, specFor(B, modes), g ? { extraArcs: g.arcs, extraOD: g.od } : {});
+  const r = assign(B, B.today, specFor(B, modes), g ? { extraArcs: g.arcs, extraOD: g.od, extraGates: g.gates } : {});
   let through = 0, innerCars = 0;
   for (const seg of B.cfg.points.flatMap((p) => segsOf(B, p.id))) {
     // through traffic: gate-to-gate trips only (the garage's own trips start or end at its node)
     const onSeg = r.net.arcs.filter((a) => a.seg === seg).reduce((s, a) => s + (r.flow.get(a) ?? 0), 0);
     const gar = r.net.arcs.filter((a) => a.seg.parent === seg).reduce((s, a) => s + (r.flow.get(a) ?? 0), 0);
-    const garThrough = g ? throughGarage(r, seg) : 0;
+    const garThrough = g ? throughGarage(r, seg, g.sink ?? 'GAR') : 0;
     through = Math.max(through, onSeg - garThrough);
     innerCars = Math.max(innerCars, onSeg + gar);
   }
@@ -255,9 +255,15 @@ export function parking(B: Block, modes: Record<PointId, Mode>, occupancy0: numb
   };
 }
 /** Flow on a segment that belongs to trips to or from the garage. */
-function throughGarage(r: Result, seg: Seg): number {
+function throughGarage(r: Result, seg: Seg, sink: string): number {
   let v = 0;
-  for (const rt of r.routes) if ((rt.o === 'GAR' || rt.d === 'GAR') && rt.arcs.some((a) => a.seg === seg)) v += rt.v;
+  for (const rt of r.routes) if ((rt.o === sink || rt.d === sink) && rt.arcs.some((a) => a.seg === seg)) v += rt.v;
+  return v;
+}
+/** Cars per hour that drive through the tunnel (in by one ramp, out by another, not parking). */
+export function tunnelFlow(r: Result, sink: string): number {
+  let v = 0;
+  for (const rt of r.routes) if (rt.o !== sink && rt.d !== sink && rt.arcs.some((a) => a.to === 'GAR')) v += rt.v;
   return v;
 }
 export { stripOffsets };

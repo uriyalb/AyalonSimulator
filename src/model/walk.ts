@@ -2,13 +2,13 @@
 // the mean signal wait, Lev Avraham) plus passages drawn by the user. Shortest walking times between
 // building entrances, bus stops and destinations, before and after.
 import type { Pt } from '../engine/geom';
-import { mkPoly, offset, cut, distToPoly, segIntersect, type Poly } from '../engine/geom';
+import { mkPoly, offset, cut, distToPoly, segIntersect, at, type Poly } from '../engine/geom';
 import type { Block, Seg } from './block';
-import { sidewalk, isInner, isArm, segName, innerStrips, toLocal } from './block';
+import { sidewalk, isInner, isArm, segName, innerStrips, toLocal, strips, stripOffsets } from './block';
 
 export const WALK = 1.3; // m/s
 export interface PNode { id: number; p: Pt; gate?: boolean }
-export interface PEdge { id: number; a: number; b: number; poly: Poly; sec: number; kind: 'sidewalk' | 'crossing' | 'corner' | 'passage' | 'lev' | 'door'; street?: string; passage?: number }
+export interface PEdge { id: number; a: number; b: number; poly: Poly; sec: number; kind: 'sidewalk' | 'crossing' | 'corner' | 'passage' | 'lev' | 'door' | 'garden' | 'promenade'; street?: string; passage?: number }
 export interface Graph { nodes: PNode[]; edges: PEdge[]; adj: PEdge[][] }
 export interface Passage { pts: Pt[] }
 export interface Anchor { e: number; s: number; p: Pt }
@@ -23,8 +23,10 @@ function addEdge(G: Graph, a: number, b: number, pts: Pt[], kind: PEdge['kind'],
   return e;
 }
 
-const pedOnly = (seg: Seg) => isInner(seg) && seg.inner!.dir === 'none';
-function walkHalf(B: Block, seg: Seg): { off: number; carriage: number } {
+/** What changes the walking network beyond the config: segments closed to cars (pedestrian plazas). */
+export interface WalkOpts { ped?: Set<string> }
+
+function walkHalf(B: Block, seg: Seg, pedOnly: (s: Seg) => boolean): { off: number; carriage: number } {
   if (isArm(seg)) { const r = seg.arm!.row; return { off: r / 2 - 2, carriage: r - 8 }; }
   if (pedOnly(seg)) return { off: 0, carriage: 0 };
   if (isInner(seg)) { const c = seg.inner!, sw = innerStrips(c.row, c.minWalk ?? 1.8, c.dir)[0].width; return { off: c.row / 2 - sw / 2, carriage: c.row - 2 * sw }; }
@@ -33,8 +35,20 @@ function walkHalf(B: Block, seg: Seg): { off: number; carriage: number } {
   return { off: c.row / 2 - sw / 2, carriage: c.row - 2 * sw };
 }
 
-/** Base walking graph (without passages). */
-export function baseGraph(B: Block): Graph {
+/** Lateral offset of a boulevard's promenade (the widest median strip), or null for streets without one. */
+export function promenadeOffset(B: Block, seg: Seg): number | null {
+  if (isArm(seg) || isInner(seg)) return null;
+  const c = B.cfg.streets[seg.street];
+  if (!c || c.median < 4) return null;
+  const ss = strips(c, B.today[seg.street]), offs = stripOffsets(ss);
+  let best = -1;
+  ss.forEach((x, i) => { if (x.kind === 'median' && (best < 0 || x.width > ss[best].width + 0.01)) best = i; });
+  return best >= 0 ? offs[best] : null;
+}
+
+/** Base walking graph (without passages): sidewalks, crossings, boulevard promenades and garden paths. */
+export function baseGraph(B: Block, opts: WalkOpts = {}): Graph {
+  const pedOnly = (seg: Seg) => (isInner(seg) && seg.inner!.dir === 'none') || !!opts.ped?.has(seg.id);
   const G: Graph = { nodes: [], edges: [], adj: [] };
   // arms of every junction, CCW
   const ends = new Map<string, { seg: Seg; atA: boolean; ang: number }[]>();
@@ -48,13 +62,13 @@ export function baseGraph(B: Block): Graph {
   // setbacks: clear the crossing streets
   const setback = (n: string, seg: Seg) => {
     if (B.gates.has(n)) return 0;
-    const others = ends.get(n)!.filter((x) => x.seg !== seg).map((x) => walkHalf(B, x.seg).carriage / 2);
+    const others = ends.get(n)!.filter((x) => x.seg !== seg).map((x) => walkHalf(B, x.seg, pedOnly).carriage / 2);
     return Math.min(14, Math.max(4, Math.max(0, ...others) + 2));
   };
-  // sidewalk lines: left/right of each segment (a->b), trimmed at both ends
+  // sidewalk lines: left/right of each segment (a->b), trimmed at both ends; a promenade in a boulevard's median
   const sideEnd = new Map<string, number>(); // `${seg}:${side}:${a|b}` -> node
   for (const seg of B.segs) {
-    const { off } = walkHalf(B, seg);
+    const { off } = walkHalf(B, seg, pedOnly);
     const sides: ('L' | 'R' | 'C')[] = pedOnly(seg) ? ['C'] : ['L', 'R'];
     for (const side of sides) {
       const base = mkPoly(offset(seg.poly.pts, side === 'L' ? off : side === 'R' ? -off : 0));
@@ -63,30 +77,145 @@ export function baseGraph(B: Block): Graph {
       sideEnd.set(`${seg.id}:${side}:a`, na); sideEnd.set(`${seg.id}:${side}:b`, nb);
       addEdge(G, na, nb, pts, pedOnly(seg) ? 'lev' : 'sidewalk', 0, { street: segName(B, seg) });
     }
+    const mo = pedOnly(seg) ? null : promenadeOffset(B, seg);
+    if (mo !== null) {
+      const base = mkPoly(offset(seg.poly.pts, mo));
+      const pts = cut(base, setback(seg.a, seg), base.len - setback(seg.b, seg));
+      const na = addNode(G, pts[0], B.gates.has(seg.a)), nb = addNode(G, pts[pts.length - 1], B.gates.has(seg.b));
+      sideEnd.set(`${seg.id}:M:a`, na); sideEnd.set(`${seg.id}:M:b`, nb);
+      addEdge(G, na, nb, pts, 'promenade', 0, { street: segName(B, seg) });
+    }
   }
   // corners and crossings
   for (const [n, arms] of ends) {
     if (B.gates.has(n) || arms.length < 2) continue;
     arms.sort((x, y) => x.ang - y.ang);
-    const signal = !!B.cfg.corners[n];
+    const signal = !!B.cfg.corners[n], wait = signal ? signalWait() : 2;
     // outward left of an arm = segment-left if the junction is the segment's a end
     const endOf = (x: { seg: Seg; atA: boolean }, outward: 'left' | 'right') => {
       if (pedOnly(x.seg)) return sideEnd.get(`${x.seg.id}:C:${x.atA ? 'a' : 'b'}`)!;
       const side = (outward === 'left') === x.atA ? 'L' : 'R';
       return sideEnd.get(`${x.seg.id}:${side}:${x.atA ? 'a' : 'b'}`)!;
     };
+    const medOf = (x: { seg: Seg; atA: boolean }) => sideEnd.get(`${x.seg.id}:M:${x.atA ? 'a' : 'b'}`);
     for (let i = 0; i < arms.length; i++) {
       const A = arms[i], Bm = arms[(i + 1) % arms.length];
       const p = endOf(A, 'left'), q = endOf(Bm, 'right');
       if (p !== q) addEdge(G, p, q, [G.nodes[p].p, G.nodes[q].p], 'corner');
-      // crossing over arm A (from its right to its left side)
+      // crossing over arm A (from its right to its left side); over a boulevard it stops at the promenade
       if (!pedOnly(A.seg)) {
-        const r = endOf(A, 'right'), l = endOf(A, 'left');
-        addEdge(G, r, l, [G.nodes[r].p, G.nodes[l].p], 'crossing', signal ? signalWait() : 2);
+        const r = endOf(A, 'right'), l = endOf(A, 'left'), m = medOf(A);
+        if (m === undefined) addEdge(G, r, l, [G.nodes[r].p, G.nodes[l].p], 'crossing', wait);
+        else {
+          addEdge(G, r, m, [G.nodes[r].p, G.nodes[m].p], 'crossing', wait / 2);
+          addEdge(G, m, l, [G.nodes[m].p, G.nodes[l].p], 'crossing', wait / 2);
+        }
       }
     }
+    // a promenade continues across the junction to the same boulevard's next promenade
+    const meds = arms.filter((x) => medOf(x) !== undefined);
+    for (let i = 0; i < meds.length; i++) for (let j = i + 1; j < meds.length; j++) {
+      if (meds[i].seg.street !== meds[j].seg.street) continue;
+      const a = medOf(meds[i])!, b = medOf(meds[j])!;
+      addEdge(G, a, b, [G.nodes[a].p, G.nodes[b].p], 'crossing', wait);
+    }
   }
+  addGardenPaths(B, G);
   return G;
+}
+
+// ---------------- paths through the gardens ----------------
+/** Garden paths: from OSM footways when the block has them (blocks/<id>/paths.json), else generated:
+ * each garden entrance (a point of the garden's edge next to a sidewalk) to a hub in the middle and to the
+ * other entrances it can see in a straight line inside the garden. */
+export function gardenPaths(B: Block): Pt[][] {
+  const cached = gpCache.get(B);
+  if (cached) return cached;
+  let out: Pt[][];
+  const fw = B.footways;
+  if (fw && fw.ways.length) out = fw.ways.map((w) => w.map((i) => fw.nodes[i]));
+  else out = generatedPaths(B);
+  gpCache.set(B, out);
+  return out;
+}
+const gpCache = new WeakMap<Block, Pt[][]>();
+
+function generatedPaths(B: Block): Pt[][] {
+  const out: Pt[][] = [];
+  // sidewalk lines (without the gardens) to find where the garden meets the street
+  const lines: Poly[] = [];
+  for (const seg of B.segs) {
+    if (isArm(seg)) continue;
+    const ss = isInner(seg) ? innerStrips(seg.inner!.row, seg.inner!.minWalk ?? 1.8, seg.inner!.dir) : strips(B.cfg.streets[seg.street], B.today[seg.street]);
+    const half = ss.reduce((a, x) => a + x.width, 0) / 2;
+    lines.push(mkPoly(offset(seg.poly.pts, half)), mkPoly(offset(seg.poly.pts, -half)));
+  }
+  for (const poly of gardenPolys(B)) {
+    if (poly.length < 3) continue;
+    // entrances: edge points within 6 m of a street edge, at least 18 m apart
+    const ring: Pt[] = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      for (let s = 0; s < L; s += 4) ring.push([a[0] + ((b[0] - a[0]) * s) / L, a[1] + ((b[1] - a[1]) * s) / L]);
+    }
+    // entrances: edge points close to a street (a garden set back behind a forecourt is reached from its nearest street)
+    const nearest = ring.map((p) => { let best = { d: Infinity, q: p }; for (const l of lines) { const r = distToPoly(l, p[0], p[1]); if (r.d < best.d) { const q = at(l, r.s); best = { d: r.d, q: [q.x, q.y] }; } } return best; });
+    const dMin = Math.min(...nearest.map((x) => x.d));
+    if (dMin > 40) continue;
+    const thresh = Math.max(6, dMin + 6);
+    const gates: Pt[] = [];
+    ring.forEach((p, i) => {
+      if (nearest[i].d >= thresh || !gates.every((g) => Math.hypot(g[0] - p[0], g[1] - p[1]) > 18)) return;
+      gates.push(p);
+      if (nearest[i].d > 4) out.push([nearest[i].q, p]); // the way in from the street
+    });
+    if (!gates.length) continue;
+    // nudge entrances 1.5 m inside so the paths run on the green
+    const c = centroid(poly);
+    const inPts = gates.map((g) => { const d = Math.hypot(c[0] - g[0], c[1] - g[1]) || 1; return [g[0] + ((c[0] - g[0]) / d) * 1.5, g[1] + ((c[1] - g[1]) / d) * 1.5] as Pt; });
+    const insideLine = (a: Pt, b: Pt) => { const n = Math.max(2, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2)); for (let k = 1; k < n; k++) { const t = k / n; if (!inside(poly, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)) return false; } return true; };
+    const hub = inside(poly, c[0], c[1]) ? c : null;
+    const used = new Set<string>();
+    inPts.forEach((g, i) => {
+      out.push([gates[i], g]); // the entrance
+      if (hub && insideLine(g, hub)) out.push([g, hub]);
+    });
+    // direct links between entrances that see each other, the shortest first, at most 2 per entrance
+    const deg = inPts.map(() => 0);
+    const pairs: [number, number, number][] = [];
+    for (let i = 0; i < inPts.length; i++) for (let j = i + 1; j < inPts.length; j++) pairs.push([i, j, Math.hypot(inPts[i][0] - inPts[j][0], inPts[i][1] - inPts[j][1])]);
+    pairs.sort((a, b) => a[2] - b[2]);
+    for (const [i, j] of pairs) {
+      if (deg[i] >= 2 || deg[j] >= 2 || used.has(`${i}:${j}`) || !insideLine(inPts[i], inPts[j])) continue;
+      out.push([inPts[i], inPts[j]]); deg[i]++; deg[j]++; used.add(`${i}:${j}`);
+    }
+  }
+  return out;
+}
+function centroid(p: Pt[]): Pt { let x = 0, y = 0; for (const q of p) { x += q[0]; y += q[1]; } return [x / p.length, y / p.length]; }
+
+/** Add the garden paths to the graph: shared points become nodes, loose ends join the nearest sidewalk. */
+function addGardenPaths(B: Block, G: Graph) {
+  const paths = gardenPaths(B);
+  if (!paths.length) return;
+  const key = (p: Pt) => `${Math.round(p[0] * 2)}:${Math.round(p[1] * 2)}`;
+  const nodeAt = new Map<string, number>(), deg = new Map<string, number>();
+  for (const w of paths) for (const p of [w[0], w[w.length - 1]]) deg.set(key(p), (deg.get(key(p)) ?? 0) + 1);
+  const node = (p: Pt) => { const k = key(p); let n = nodeAt.get(k); if (n === undefined) { n = addNode(G, p); nodeAt.set(k, n); } return n; };
+  const loose: number[] = [];
+  for (const w of paths) {
+    if (w.length < 2) continue;
+    const a = node(w[0]), b = node(w[w.length - 1]);
+    if (a === b) continue;
+    addEdge(G, a, b, w, 'garden');
+    for (const [p, n] of [[w[0], a], [w[w.length - 1], b]] as [Pt, number][]) if (deg.get(key(p)) === 1 && !loose.includes(n)) loose.push(n);
+  }
+  for (const n of loose) {
+    const p = G.nodes[n].p, s = snap(G, p, ['sidewalk', 'lev']);
+    if (!s || Math.hypot(s.p[0] - p[0], s.p[1] - p[1]) > 10) continue;
+    const m = split(G, s.e, s.s);
+    if (m !== n) addEdge(G, m, n, [G.nodes[m].p, p], 'garden');
+  }
 }
 
 /** Snap a point to the nearest sidewalk-like edge. */

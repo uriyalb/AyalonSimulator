@@ -2,7 +2,7 @@
 // Vehicles drive whole routes made of lane legs (stopping before each junction) joined by curved
 // connector legs through the junction. Car-following is the Intelligent Driver Model, so vehicles
 // accelerate and brake smoothly behind each other, at red lights and at bus stops.
-import { mkPoly, at, offset, reverse, type Poly, type Pt } from '../engine/geom';
+import { mkPoly, at, offset, reverse, roundCorners, type Poly, type Pt } from '../engine/geom';
 import type { BaseMap } from './basemap';
 import { vehicle, person, bike, tram, COL } from './draw';
 
@@ -16,6 +16,12 @@ export interface Leg {
   red?: (t: number) => boolean;
   /** a junction connector (no stopping inside it) */
   conn?: boolean;
+  /** underground: vehicles on it are not drawn */
+  under?: boolean;
+  /** fade a vehicle in over the first / out over the last metres of this leg (garage ramps) */
+  fadeIn?: number; fadeOut?: number;
+  /** speed limit on this leg (curves through junctions) */
+  vmax?: number;
 }
 export type VKind = 'car' | 'bus' | 'tram';
 export interface Veh {
@@ -95,13 +101,24 @@ export class Traffic {
         }
         const { gap, hard, dv } = this.gapAhead(v, k, arr);
         const sStar = IDM.s0 + Math.max(0, v.v * IDM.T + (v.v * dv) / (2 * Math.sqrt(IDM.A * IDM.B)));
-        const free = 1 - Math.pow(v.v / v.v0, 4);
+        // slow for a curve on this leg, or the next one when it is close
+        const leg = v.legs[v.i], nx = v.legs[v.i + 1];
+        let v0 = Math.min(v.v0, leg.vmax ?? Infinity);
+        if (nx?.vmax && leg.poly.len - v.s < 18) v0 = Math.min(v0, nx.vmax + (leg.poly.len - v.s) * 0.35);
+        const free = 1 - Math.pow(v.v / v0, 4);
         let a = IDM.A * (free - (gap < 200 ? (sStar / Math.max(0.1, gap)) ** 2 : 0));
         a = Math.max(-8, Math.min(IDM.A, a));
         v.v = Math.max(0, v.v + a * dt);
         let ds = v.v * dt;
         if (hard !== Infinity) ds = Math.min(ds, Math.max(0, hard));
         v.s += ds; v.travelled += ds;
+        // heading eases toward the path's direction at a rate that does not depend on the frame rate
+        const q = at(v.legs[v.i].poly, Math.min(v.s, v.legs[v.i].poly.len)), want = Math.atan2(-q.dy, q.dx);
+        if (v.hd === undefined) v.hd = want;
+        let d = want - v.hd; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+        // and no faster than a car can turn (radius about 3 m at its speed)
+        const maxTurn = (v.v / 3 + 0.4) * dt;
+        v.hd += Math.max(-maxTurn, Math.min(maxTurn, d * (1 - Math.exp(-14 * dt))));
       }
     }
     // hand over to the next leg / leave
@@ -125,7 +142,18 @@ export class Traffic {
     const q = at(v.legs[i].poly, s);
     return { x: m.X(q.x), y: m.Y(q.y), ang: Math.atan2(-q.dy, q.dx) };
   }
-  alpha(v: Veh) { return Math.min(1, v.age / 0.8, Math.max(0, (v.total - v.travelled) / 8)); }
+  alpha(v: Veh) {
+    const leg = v.legs[v.i];
+    if (leg.under) return 0;
+    let a = Math.min(1, v.age / 0.8, Math.max(0, (v.total - v.travelled) / 8));
+    if (leg.fadeOut) a = Math.min(a, Math.max(0, (leg.poly.len - v.s) / leg.fadeOut));
+    if (leg.fadeIn) a = Math.min(a, Math.max(0, v.s / leg.fadeIn));
+    // into / out of a tunnel link
+    const nx = v.legs[v.i + 1], pv = v.legs[v.i - 1];
+    if (nx?.under && !leg.fadeOut) a = Math.min(a, Math.max(0, (leg.poly.len - v.s) / 10));
+    if (pv?.under && !leg.fadeIn) a = Math.min(a, Math.max(0, v.s / 10));
+    return a;
+  }
   draw(m: BaseMap) {
     const k = m.scale, c = m.ctx;
     for (const v of this.vehs) {
@@ -137,11 +165,7 @@ export class Traffic {
         continue;
       }
       const p = this.pose(v, m);
-      // smooth the heading a little (connectors are already curved)
-      if (v.hd === undefined) v.hd = p.ang;
-      let d = p.ang - v.hd; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
-      v.hd += d * 0.35;
-      vehicle(c, p.x, p.y, v.hd, v.len, v.w, k, v.col, v.kind, a, v.halo);
+      vehicle(c, p.x, p.y, v.hd ?? p.ang, v.len, v.w, k, v.col, v.kind, a, v.halo);
     }
   }
   remove(v: Veh) {
@@ -156,14 +180,16 @@ export class Traffic {
 }
 
 // ---------------- walkers ----------------
-interface Walker { poly: Poly; s: number; v: number; lat: number; stops: { s: number; wait: number }[]; col: string; age: number; onEnd?: () => void }
+interface Walker { poly: Poly; s: number; v: number; stops: { s: number; wait: number }[]; col: string; age: number; onEnd?: () => void }
 export class Walkers {
   ws: Walker[] = [];
-  add(pts: Pt[], stops: { s: number; wait: number }[], col = COL.ped, onEnd?: () => void) {
-    if (pts.length < 2) return;
-    const poly = mkPoly(pts);
+  /** A walk along pts: corners rounded, and a sideways place on the sidewalk (lat, metres) kept through the turns. */
+  add(pts: Pt[], stops: { s: number; wait: number }[], col = COL.ped, onEnd?: () => void, lat = (rand() - 0.5) * 1.4) {
+    const clean = pts.filter((p, i) => i === 0 || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 0.05);
+    if (clean.length < 2) return;
+    const poly = mkPoly(roundCorners(offset(roundCorners(clean, 1.2), lat), 1.2));
     if (poly.len < 3) return;
-    this.ws.push({ poly, s: 0, v: 1.05 + rand() * 0.5, lat: (rand() - 0.5) * 1.4, stops: stops.map((x) => ({ ...x })), col, age: 0, onEnd });
+    this.ws.push({ poly, s: 0, v: 1.05 + rand() * 0.5, stops: stops.map((x) => ({ ...x })), col, age: 0, onEnd });
   }
   step(dt: number) {
     for (const w of this.ws) {
@@ -179,7 +205,7 @@ export class Walkers {
     const r = Math.max(1.3 * m.dpr, 0.4 * m.scale);
     for (const w of this.ws) {
       const q = at(w.poly, w.s), a = Math.min(1, w.age / 0.6, (w.poly.len - w.s) / 3);
-      person(m.ctx, m.X(q.x - q.dy * w.lat), m.Y(q.y + q.dx * w.lat), r, w.col, a);
+      person(m.ctx, m.X(q.x), m.Y(q.y), r, w.col, a);
     }
   }
 }

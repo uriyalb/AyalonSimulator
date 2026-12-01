@@ -33,7 +33,7 @@ export function specFromSettings(set: Record<StreetId, StreetSet>, over: Record<
 }
 
 /** Directed arcs of the network. Extra arcs (garage access) end or start at extra gates. */
-export function buildNet(B: Block, spec: SpecFn, extra: Arc[] = []): Net {
+export function buildNet(B: Block, spec: SpecFn, extra: Arc[] = [], extraGates?: string[]): Net {
   const arcs: Arc[] = [];
   const gates = new Set(B.gates);
   for (const seg of B.segs) {
@@ -45,7 +45,11 @@ export function buildNet(B: Block, spec: SpecFn, extra: Arc[] = []): Net {
     if (sp.fwd > 0 || sp.busFwd) arcs.push({ id: `${seg.id}+`, seg, dir: 'fwd', from: seg.a, to: seg.b, lanes: sp.fwd, bus: sp.busFwd, parking: sp.parking > 0, t0, group });
     if (sp.back > 0 || sp.busBack) arcs.push({ id: `${seg.id}-`, seg, dir: 'back', from: seg.b, to: seg.a, lanes: sp.back, bus: sp.busBack, parking: sp.parking > 0, t0, group });
   }
-  for (const a of extra) { arcs.push(a); if (!B.nodes.has(a.to)) gates.add(a.to); if (!B.nodes.has(a.from)) gates.add(a.from); }
+  for (const a of extra) {
+    arcs.push(a);
+    if (!extraGates) { if (!B.nodes.has(a.to)) gates.add(a.to); if (!B.nodes.has(a.from)) gates.add(a.from); }
+  }
+  for (const g of extraGates ?? []) gates.add(g);
   const out = new Map<string, Arc[]>(), byNode = new Map<string, Arc[]>();
   for (const a of arcs) {
     if (!out.has(a.from)) out.set(a.from, []);
@@ -176,7 +180,7 @@ function shortest(net: Net, B: Block, o: string, cost: Map<Arc, number>): Paths 
       continue;
     }
     for (const n of net.out.get(a.to) ?? []) {
-      if (n.lanes <= 0 || n.seg === a.seg) continue; // no U-turns
+      if (n.lanes <= 0 || n.seg === a.seg || (n.seg.parent && n.seg.parent === a.seg.parent)) continue; // no U-turns (nor back up a ramp)
       const dd = dist.get(a)! + cost.get(n)!;
       if (!dist.has(n) || dd < dist.get(n)!) { dist.set(n, dd); prev.set(n, a); q.push(n); }
     }
@@ -219,9 +223,9 @@ export function lrtFlows(L: LrtCfg, headway: number): LrtFlows {
   return { name: L.name, headway, perHour, cap, riders, on: L.onOff.on * k * served, off: L.onOff.off * k * served, crowded: want.fwd > cap || want.back > cap };
 }
 
-export interface AssignOpts { carScale?: number; base?: Result; extraArcs?: Arc[]; extraOD?: OD[] }
+export interface AssignOpts { carScale?: number; base?: Result; extraArcs?: Arc[]; extraOD?: OD[]; extraGates?: string[] }
 export function assign(B: Block, set: Record<StreetId, StreetSet>, spec: SpecFn, opts: AssignOpts = {}): Result {
-  const net = buildNet(B, spec, opts.extraArcs);
+  const net = buildNet(B, spec, opts.extraArcs, opts.extraGates);
   const reach = opts.extraOD?.length ? reachFrom(net, B) : null;
   const od0 = [...odMatrix(B).map((x) => ({ ...x, v: x.v * (opts.carScale ?? 1) })), ...(opts.extraOD ?? []).filter((x) => reach!.has(x.o + '>' + x.d))];
   // lane-width factor of a decision street's lanes (1 for 3.2 m lanes)
