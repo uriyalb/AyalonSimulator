@@ -50,30 +50,34 @@ export class Traffic {
   }
   private list(l: Leg) { let x = this.on.get(l); if (!x) { x = []; this.on.set(l, x); } return x; }
 
-  /** Distance from v to the nearest thing it must stop behind, looking ahead along its route. */
-  private gapAhead(v: Veh, k: number, arr: Veh[]): { gap: number; dv: number } {
+  /** What v must stop behind, looking ahead along its route.
+   * gap: distance for the car-following rule; hard: how far it may move at most.
+   * A vehicle ahead is kept at the standstill distance; a stop point or a stop line is driven up to
+   * exactly, so for those the rule sees the distance plus the standstill gap. */
+  private gapAhead(v: Veh, k: number, arr: Veh[]): { gap: number; hard: number; dv: number } {
     const leg = v.legs[v.i];
-    let gap = Infinity, dv = 0;
-    if (k > 0) { const l = arr[k - 1]; gap = l.s - l.len - v.s; dv = v.v - l.v; }
+    let gap = Infinity, hard = Infinity, dv = 0;
+    const point = (g: number) => { const e = Math.max(0, g) + IDM.s0; if (e < gap) { gap = e; hard = Math.max(0, g); dv = v.v; } };
+    if (k > 0) { const l = arr[k - 1]; gap = l.s - l.len - v.s; hard = gap - 0.3; dv = v.v - l.v; }
     // a stop (bus stop, tram platform, a parking bay) on this leg
     const st = v.stopAt;
-    if (st && !st.done && st.i === v.i && st.s >= v.s - 0.5) { const g = st.s - v.s; if (g < gap) { gap = Math.max(0, g); dv = v.v; } }
+    if (st && !st.done && st.i === v.i && st.s >= v.s - 1.5) point(st.s - v.s);
     // red light at the end of this leg
     if (leg.red && !v.ignoreRed && v.i < v.legs.length - 1 && leg.red(this.t)) {
       const g = leg.poly.len - 0.8 - v.s;
       // too close to stop comfortably: go through on amber
-      if (g > -0.5 && g < gap && !(g < (v.v * v.v) / (2 * IDM.B * 1.6) && v.v > 3)) { gap = Math.max(0, g); dv = v.v; }
+      if (g > -0.5 && !(g < (v.v * v.v) / (2 * IDM.B * 1.6) && v.v > 3)) point(g);
     }
     // the last vehicle on the next legs of the route
-    if (gap === Infinity || k === 0) {
+    if (k === 0) {
       let d = leg.poly.len - v.s;
       for (let j = v.i + 1; j < v.legs.length && d < 80; j++) {
         const nx = this.on.get(v.legs[j]);
-        if (nx && nx.length) { const t = nx[nx.length - 1]; const g = d + t.s - t.len; if (g < gap) { gap = g; dv = v.v - t.v; } break; }
+        if (nx && nx.length) { const t = nx[nx.length - 1]; const g = d + t.s - t.len; if (g < gap) { gap = g; hard = g - 0.3; dv = v.v - t.v; } break; }
         d += v.legs[j].poly.len;
       }
     }
-    return { gap, dv };
+    return { gap, hard, dv };
   }
 
   step(dt: number) {
@@ -83,20 +87,20 @@ export class Traffic {
         const v = arr[k];
         v.age += dt;
         const st = v.stopAt;
-        if (st && !st.done && st.i === v.i && Math.abs(st.s - v.s) < 1.2 && v.v < 0.6) {
+        if (st && !st.done && st.i === v.i && Math.abs(st.s - v.s) < 1.5 && v.v < 0.8) {
           if (st.onArrive) { st.onArrive(); st.onArrive = undefined; }
           v.v = 0; st.wait -= dt;
           if (st.wait <= 0) { st.done = true; st.onLeave?.(); }
           continue;
         }
-        const { gap, dv } = this.gapAhead(v, k, arr);
+        const { gap, hard, dv } = this.gapAhead(v, k, arr);
         const sStar = IDM.s0 + Math.max(0, v.v * IDM.T + (v.v * dv) / (2 * Math.sqrt(IDM.A * IDM.B)));
         const free = 1 - Math.pow(v.v / v.v0, 4);
         let a = IDM.A * (free - (gap < 200 ? (sStar / Math.max(0.1, gap)) ** 2 : 0));
         a = Math.max(-8, Math.min(IDM.A, a));
         v.v = Math.max(0, v.v + a * dt);
         let ds = v.v * dt;
-        if (gap !== Infinity) ds = Math.min(ds, Math.max(0, gap - 0.3));
+        if (hard !== Infinity) ds = Math.min(ds, Math.max(0, hard));
         v.s += ds; v.travelled += ds;
       }
     }
