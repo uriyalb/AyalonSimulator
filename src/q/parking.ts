@@ -10,6 +10,7 @@ import {
 import { evalGarage, garageCfg, defaultExits, garageWalk, streetCrossWait, walkNet, pedSegs, type Garage, type GarageEval, type GarageWalk, type Ramp, type RampType } from '../model/garage';
 import { makePage, tabs, fmt, delta, animate, legend, stripSwatch, live, modeSwitch, openPop, closePop } from '../app/page';
 import { Life } from '../ui/life';
+import { icon } from '../ui/icons';
 import { ParkLife, SPOT_LEN, BAY_W } from '../ui/parklife';
 import { C } from '../ui/basemap';
 import { vehicle, bay, stairs, person, COL } from '../ui/draw';
@@ -78,16 +79,16 @@ export function mountParking(host: HTMLElement, B: Block) {
   const changed = () => { scen = 'mine'; recompute(); };
 
   function renderKpi() {
-    const kerb = `<div class="good"><b>${fmt(res.spots + (ge.active ? garage!.spaces : 0))}</b>${ge.active ? 'מקומות חניה (ברחוב ובחניון)' : 'חניות ברחובות הפנימיים'}<small>${ge.active ? `${fmt(res.spots)} ברחוב ו-${fmt(garage!.spaces)} בחניון. ` : ''}${delta(res.spots + (ge.active ? garage!.spaces : 0), base.spots, true)}</small></div>`;
-    const cruise = `<div><b>${fmt(res.cruise)} מ'</b>נסיעה ממוצעת עד שמוצאים חניה ברחוב<small>כ-${fmt(res.cruiseTime / 60, 1)} דקות. ${delta(res.cruise, base.cruise, false, ' מ\'')}</small></div>`;
+    const kerb = `<div class="good">${icon('park')}<b>${fmt(res.spots + (ge.active ? garage!.spaces : 0))}</b>${ge.active ? 'מקומות חניה (ברחוב ובחניון)' : 'חניות ברחובות הפנימיים'}<small>${ge.active ? `${fmt(res.spots)} ברחוב ו-${fmt(garage!.spaces)} בחניון. ` : ''}${delta(res.spots + (ge.active ? garage!.spaces : 0), base.spots, true)}</small></div>`;
+    const cruise = `<div>${icon('car')}<b>${fmt(res.cruise)} מ'</b>נסיעה ממוצעת עד שמוצאים חניה ברחוב<small>כ-${fmt(res.cruiseTime / 60, 1)} דקות. ${delta(res.cruise, base.cruise, false, ' מ\'')}</small></div>`;
     if (ge.active && gw) {
       page.kpi.innerHTML = kerb + cruise + `
-        <div class="${ge.queue ? 'bad' : ''}"><b>${fmt(ge.induced)}</b>נסיעות רכב חדשות בשעה (ביקוש מושרה)<small>${fmt(ge.entries)} נכנסים ו-${fmt(ge.exits)} יוצאים בשעה. ביחזקאל עד ${fmt(res.innerCars)} מכוניות בשעה (היום ${fmt(base.innerCars)}).${ge.tunnel ? ` במנהרה עוברות ${fmt(tunnel)} מכוניות בשעה בלי לחנות.` : ''}${ge.queue ? ` <span class="dr">הרמפה מקבלת רק ${fmt(ge.rampCap)} בשעה: נוצר תור ברחוב.</span>` : ''}</small></div>
-        <div><b>${fmt(gw.toHome, 1)} דק'</b>הליכה מהמדרגות של החניון הביתה<small>${fmt(gw.people)} הולכים בשעה. לחצות את יחזקאל: ${fmt(wait)} שניות המתנה (היום ${fmt(waitBase)}).${ped.size ? ` ${ped.size === 1 ? 'קטע אחד' : `${ped.size} קטעים`} להולכי רגל בלבד.` : ''}</small></div>`;
+        <div class="${ge.queue ? 'bad' : ''}">${icon('garage')}<b>${fmt(ge.induced)}</b>נסיעות רכב חדשות בשעה (ביקוש מושרה)<small>${fmt(ge.entries)} נכנסים ו-${fmt(ge.exits)} יוצאים בשעה. ביחזקאל עד ${fmt(res.innerCars)} מכוניות בשעה (היום ${fmt(base.innerCars)}).${ge.tunnel ? ` במנהרה עוברות ${fmt(tunnel)} מכוניות בשעה בלי לחנות.` : ''}${ge.queue ? ` <span class="dr">הרמפה מקבלת רק ${fmt(ge.rampCap)} בשעה: נוצר תור ברחוב.</span>` : ''}</small></div>
+        <div>${icon('walk')}<b>${fmt(gw.toHome, 1)} דק'</b>הליכה מהמדרגות של החניון הביתה<small>${fmt(gw.people)} הולכים בשעה. לחצות את יחזקאל: ${fmt(wait)} שניות המתנה (היום ${fmt(waitBase)}).${ped.size ? ` ${ped.size === 1 ? 'קטע אחד' : `${ped.size} קטעים`} להולכי רגל בלבד.` : ''}</small></div>`;
     } else {
       page.kpi.innerHTML = kerb + cruise + `
-        <div class="${res.through > base.through * 1.2 + 10 ? 'bad' : ''}"><b>${fmt(res.through)}</b>מכוניות בשעה שמקצרות דרך הרחובות הפנימיים<small>${delta(res.through, base.through, false)}</small></div>
-        <div class="${res.singleEntry ? 'bad' : ''}"><b>${res.singleEntry}</b>קטעים שנכנסים אליהם רק מכניסה אחת<small>מתוך ${B.cfg.arms.filter((a) => a.dir !== 'out').length} כניסות לאזור</small></div>`;
+        <div class="${res.through > base.through * 1.2 + 10 ? 'bad' : ''}">${icon('car')}<b>${fmt(res.through)}</b>מכוניות בשעה שמקצרות דרך הרחובות הפנימיים<small>${delta(res.through, base.through, false)}</small></div>
+        <div class="${res.singleEntry ? 'bad' : ''}">${icon('cross')}<b>${res.singleEntry}</b>קטעים שנכנסים אליהם רק מכניסה אחת<small>מתוך ${B.cfg.arms.filter((a) => a.dir !== 'out').length} כניסות לאזור</small></div>`;
     }
   }
   function renderTools() {
@@ -95,7 +96,7 @@ export function mountParking(host: HTMLElement, B: Block) {
     if (GC) items.push({ id: 'garage', label: 'חניון', icon: '↧' });
     modeSwitch(page.tools, items, tool, (id) => { tool = id as Tool; msg = ''; selRamp = -1; closePop(page); renderTools(); renderLegend(); });
     const o = document.createElement('label');
-    o.className = 'mini'; o.title = 'כמה מהחניות ברחוב תפוסות בשעת השיא (הנחה)';
+    o.className = 'mini park'; o.title = 'כמה מהחניות ברחוב תפוסות בשעת השיא (הנחה)';
     o.innerHTML = `תפוסה <input type="range" min="0.85" max="0.99" step="0.01" value="${occ}"><b>${Math.round(occ * 100)}%</b>`;
     const inp = o.querySelector('input')!;
     inp.oninput = () => { o.querySelector('b')!.textContent = `${Math.round(+inp.value * 100)}%`; };
@@ -121,7 +122,7 @@ export function mountParking(host: HTMLElement, B: Block) {
   }
   function renderLegend() {
     const items = [
-      { label: 'מחפש חניה', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => vehicle(c, w * 0.85, h / 2, 0, 4.5, 1.9, k, COL.search, 'car', 1, 'rgba(232,89,12,.3)') },
+      { label: 'מחפש חניה', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => vehicle(c, w * 0.85, h / 2, 0, 4.5, 1.9, k, COL.search, 'car', 1, 'rgba(242,169,0,.32)') },
       { label: 'עובר בדרך', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => vehicle(c, w * 0.8, h / 2, 0, 4.5, 1.9, k, COL.car[0]) },
       { label: 'ויתר', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => vehicle(c, w * 0.8, h / 2, 0, 4.5, 1.9, k, COL.gaveup) },
       { label: 'חניה פנויה', draw: (c: CanvasRenderingContext2D, w: number, h: number, k: number) => bay(c, w / 2, h / 2, 0, 5, 2, k, false) },
@@ -131,7 +132,7 @@ export function mountParking(host: HTMLElement, B: Block) {
     if (GC && (tool === 'garage' || garage)) items.push(
       { label: 'רמפה לחניון', draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, w, 0); g.addColorStop(0, '#9aa0a8'); g.addColorStop(1, '#2b2f36'); c.fillStyle = g; c.fillRect(2, h * 0.2, w - 4, h * 0.6); } },
       { label: 'מדרגות לחניון', draw: (c, w, h) => stairs(c, w / 2, h / 2, h * 0.38) },
-      { label: 'הולכים מהחניון', draw: (c, w, h) => { c.strokeStyle = 'rgba(232,89,12,.45)'; c.lineWidth = h * 0.35; c.beginPath(); c.moveTo(2, h / 2); c.lineTo(w - 2, h / 2); c.stroke(); person(c, w / 2, h / 2, h * 0.16, COL.ped); } },
+      { label: 'הולכים מהחניון', draw: (c, w, h) => { c.strokeStyle = 'rgba(252,102,144,.45)'; c.lineWidth = h * 0.35; c.beginPath(); c.moveTo(2, h / 2); c.lineTo(w - 2, h / 2); c.stroke(); person(c, w / 2, h / 2, h * 0.16, COL.ped); } },
     );
     legend(page, items);
   }
@@ -371,7 +372,7 @@ export function mountParking(host: HTMLElement, B: Block) {
           c.stroke();
         }
       }
-      if (tool === 'garage') for (const s of [0, L]) { const q2 = at(r.line, s); c.fillStyle = i === selRamp ? '#1f5fbf' : '#fff'; c.strokeStyle = '#1f5fbf'; c.lineWidth = 2 * m.dpr; c.beginPath(); c.arc(m.X(q2.x), m.Y(q2.y), 5.5 * m.dpr, 0, Math.PI * 2); c.fill(); c.stroke(); }
+      if (tool === 'garage') for (const s of [0, L]) { const q2 = at(r.line, s); c.fillStyle = i === selRamp ? '#111214' : '#fff'; c.strokeStyle = '#111214'; c.lineWidth = 2 * m.dpr; c.beginPath(); c.arc(m.X(q2.x), m.Y(q2.y), 5.5 * m.dpr, 0, Math.PI * 2); c.fill(); c.stroke(); }
     }
   }
   /** The tunnel under the street, a faint dashed band. */
@@ -385,7 +386,7 @@ export function mountParking(host: HTMLElement, B: Block) {
   function drawGarageWalk() {
     if (!gw || !gw.edges.size) return;
     const m = page.map, c = m.ctx, { G } = walkNet(B, ped);
-    c.strokeStyle = 'rgba(232,89,12,.32)'; c.lineCap = 'round'; c.lineJoin = 'round';
+    c.strokeStyle = 'rgba(252,102,144,.34)'; c.lineCap = 'round'; c.lineJoin = 'round';
     for (const [e, f] of gw.edges) { c.lineWidth = Math.min(12, 1.5 + f / 12) * m.dpr; m.path(G.edges[e].poly.pts); c.stroke(); }
   }
   let walkAcc = 0;
@@ -425,9 +426,9 @@ export function mountParking(host: HTMLElement, B: Block) {
   }, () => {
     const m = page.map, ctx = m.ctx;
     m.drawBase();
-    if (hiPoint) for (const seg of segsOf(B, hiPoint)) m.outline(seg, 'rgba(31,95,191,.9)');
+    if (hiPoint) for (const seg of segsOf(B, hiPoint)) m.outline(seg, 'rgba(17,18,20,.9)');
     if (tool === 'paint') {
-      ctx.setLineDash([3 * m.dpr, 3 * m.dpr]); ctx.strokeStyle = 'rgba(31,95,191,.55)'; ctx.lineWidth = 2 * m.dpr;
+      ctx.setLineDash([3 * m.dpr, 3 * m.dpr]); ctx.strokeStyle = 'rgba(17,18,20,.55)'; ctx.lineWidth = 2 * m.dpr;
       for (const id of POINTS) for (const seg of segsOf(B, id)) {
         const n = parkingSides(B, seg, modes[id]) ?? 0, r = rampOf(B, seg);
         if (!n) continue;
@@ -442,7 +443,7 @@ export function mountParking(host: HTMLElement, B: Block) {
       ctx.setLineDash([]);
       if (rdrag && rdrag.kind !== 'exit' && rdrag.seg) {
         const a = rdrag.s0, b = rdrag.s1, p0 = at(rdrag.seg.poly, a), p1 = at(rdrag.seg.poly, b);
-        ctx.strokeStyle = 'rgba(31,95,191,.85)'; ctx.lineWidth = 7 * m.dpr; ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(17,18,20,.85)'; ctx.lineWidth = 7 * m.dpr; ctx.lineCap = 'round';
         ctx.beginPath(); ctx.moveTo(m.X(p0.x), m.Y(p0.y)); ctx.lineTo(m.X(p1.x), m.Y(p1.y)); ctx.stroke();
       }
     }
@@ -464,14 +465,21 @@ export function mountParking(host: HTMLElement, B: Block) {
     const seg = segsOf(B, id)[0], md = effMode(B, seg, modes[id]), q2 = at(seg.poly, seg.len * (segsOf(B, id).length > 1 ? 0.75 : 0.5));
     const ang = Math.atan2(-q2.dy, q2.dx) + (md === 'back' ? Math.PI : 0), r = 11 * m.dpr;
     c.globalAlpha = active ? 1 : 0.7;
-    c.fillStyle = '#fff'; c.strokeStyle = md === 'none' ? '#d93a2b' : '#1f5fbf'; c.lineWidth = 2 * m.dpr;
-    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill(); c.stroke();
-    c.save(); c.translate(x, y); c.rotate(ang); c.strokeStyle = c.fillStyle = md === 'none' ? '#d93a2b' : '#1f5fbf'; c.lineWidth = 2.2 * m.dpr; c.lineCap = 'round';
+    // a solid disc like the mode icons: ink for car directions, pink for a pedestrian street
+    c.fillStyle = md === 'none' ? COL.ped : '#111214';
+    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = 'rgba(255,255,255,.9)'; c.lineWidth = 1.5 * m.dpr; c.stroke();
+    c.save(); c.translate(x, y); c.strokeStyle = c.fillStyle = '#fff'; c.lineWidth = 2.2 * m.dpr; c.lineCap = 'round'; c.lineJoin = 'round';
     const z = r * 0.55;
-    if (md === 'none') { c.beginPath(); c.moveTo(-z, -z); c.lineTo(z, z); c.moveTo(-z, z); c.lineTo(z, -z); c.stroke(); }
-    else if (md === 'two') {
-      for (const sy of [-z * 0.45, z * 0.45]) { const d = sy < 0 ? 1 : -1; c.beginPath(); c.moveTo(-z * d, sy); c.lineTo(z * d, sy); c.stroke(); c.beginPath(); c.moveTo(z * d, sy); c.lineTo(z * d - 4 * m.dpr * d, sy - 3 * m.dpr); c.lineTo(z * d - 4 * m.dpr * d, sy + 3 * m.dpr); c.closePath(); c.fill(); }
-    } else { c.beginPath(); c.moveTo(-z, 0); c.lineTo(z * 0.4, 0); c.stroke(); c.beginPath(); c.moveTo(z, 0); c.lineTo(z * 0.1, -z * 0.6); c.lineTo(z * 0.1, z * 0.6); c.closePath(); c.fill(); }
+    if (md === 'none') {
+      c.beginPath(); c.arc(0, -z * 0.62, z * 0.24, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.moveTo(0, -z * 0.25); c.lineTo(0, z * 0.3); c.moveTo(0, z * 0.3); c.lineTo(-z * 0.4, z * 0.85); c.moveTo(0, z * 0.3); c.lineTo(z * 0.4, z * 0.85); c.moveTo(-z * 0.45, 0); c.lineTo(z * 0.45, -z * 0.1); c.stroke();
+    } else {
+      c.rotate(ang);
+      if (md === 'two') {
+        for (const sy of [-z * 0.45, z * 0.45]) { const d = sy < 0 ? 1 : -1; c.beginPath(); c.moveTo(-z * d, sy); c.lineTo(z * d, sy); c.stroke(); c.beginPath(); c.moveTo(z * d, sy); c.lineTo(z * d - 4 * m.dpr * d, sy - 3 * m.dpr); c.lineTo(z * d - 4 * m.dpr * d, sy + 3 * m.dpr); c.closePath(); c.fill(); }
+      } else { c.beginPath(); c.moveTo(-z, 0); c.lineTo(z * 0.4, 0); c.stroke(); c.beginPath(); c.moveTo(z, 0); c.lineTo(z * 0.1, -z * 0.6); c.lineTo(z * 0.1, z * 0.6); c.closePath(); c.fill(); }
+    }
     c.restore(); c.globalAlpha = 1;
   }
   void SPOT_LEN; void BAY_W;

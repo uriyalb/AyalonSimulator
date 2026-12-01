@@ -73,7 +73,7 @@ export class ParkLife {
     while (this.acc >= 1 && this.tours.length) {
       this.acc -= 1 + (rand() - 0.5) * 0.6;
       const t = this.tours[Math.floor(rand() * this.tours.length)];
-      const v = this.life.traffic.add(t.legs, 'car', 6.5, { halo: 'rgba(232,89,12,.30)', col: COL.search });
+      const v = this.life.traffic.add(t.legs, 'car', 6.5, { halo: 'rgba(242,169,0,.32)', col: COL.search });
       if (v) { v.tag = { ev: t.ev, k: 0, gave: false } as Search; v.onEnd = (x) => this.onTourEnd(x); }
     }
     // searching cars: take the first free bay ahead

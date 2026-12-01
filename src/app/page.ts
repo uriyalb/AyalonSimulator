@@ -22,20 +22,23 @@ export interface Page {
 const SPEEDS = [1, 2, 4, 8, 16];
 
 export function makePage(host: HTMLElement, B: Block, q: { title: string; intro: string }, stripsOf: StripsOf): Page {
+  host.classList.add('enter');
   host.innerHTML = `
     <a class="back" href="#">→ כל השאלות</a>
     <h1>${q.title}</h1>
     <p class="lead">${q.intro}</p>
     <div class="tabs" id="tabs"></div>
     <p class="what" id="what"></p>
-    <div class="mapbar"><div class="mb-tools" id="tools"></div><div class="mb-play" id="play"></div></div>
-    <p class="ctx" id="ctx"></p>
-    <div class="mapwrap" id="wrap">
-      <canvas id="map"></canvas>
-      <div class="tip" id="tip" hidden></div>
-      <div class="pop" id="pop" hidden></div>
-    </div>
-    <div class="legend2" id="legend"></div>
+    <section class="mapcard">
+      <div class="mapbar"><div class="mb-tools" id="tools"></div><div class="mb-play" id="play"></div></div>
+      <p class="ctx" id="ctx"></p>
+      <div class="mapwrap" id="wrap">
+        <canvas id="map"></canvas>
+        <div class="tip" id="tip" hidden></div>
+        <div class="pop" id="pop" hidden></div>
+      </div>
+      <div class="legend2" id="legend"></div>
+    </section>
     <div id="live"></div>
     <div class="kpi" id="kpi"></div>
     <div id="below"></div>

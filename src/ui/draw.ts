@@ -1,10 +1,11 @@
 // Drawing primitives shared by the map and its legend, so a symbol in the legend is the same drawing
 // as on the map. Units: ctx pixels; k = pixels per metre.
 
+// One colour per mode (see docs/design.md); private cars stay graphite so transit and active modes stand out.
 export const COL = {
-  car: ['#2b2f36', '#3d4450', '#5b6270', '#25324a', '#4a3f3a', '#6b7280', '#33415c'],
-  bus: '#d93a2b', tram: '#7b3fa0', bike: '#1f8a4c', ped: '#3559c7',
-  search: '#e8590c', gaveup: '#d93a2b', parked: '#8b919b', free: '#2e9e5b', garage: '#5b3cc4',
+  car: ['#2f3238', '#3a3d44', '#474b53', '#2b3442', '#3f3a38', '#555a63', '#333a46'],
+  bus: '#1e9066', tram: '#7b3fa0', bike: '#007ec6', ped: '#fc6690',
+  search: '#f2a900', gaveup: '#c4271a', parked: '#9a9ca3', free: '#1e9066', garage: '#5b3cc4',
 };
 
 function rrect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -25,7 +26,7 @@ export function vehicle(c: CanvasRenderingContext2D, x: number, y: number, ang: 
   c.translate(x, y); c.rotate(ang);
   if (halo) { c.fillStyle = halo; rrect(c, -L - 2.2 * k, -Wd / 2 - 1.6 * k, L + 4.4 * k, Wd + 3.2 * k, 2 * k); c.fill(); }
   // shadow
-  c.fillStyle = 'rgba(0,0,0,.18)'; rrect(c, -L + 0.25 * k, -Wd / 2 + 0.35 * k, L, Wd, Wd * 0.3); c.fill();
+  c.fillStyle = 'rgba(0,0,0,.12)'; rrect(c, -L + 0.2 * k, -Wd / 2 + 0.3 * k, L, Wd, Wd * 0.3); c.fill();
   c.fillStyle = col; rrect(c, -L, -Wd / 2, L, Wd, kind === 'car' ? Wd * 0.32 : Wd * 0.18); c.fill();
   if (L > 7) {
     if (kind === 'car') {
@@ -49,7 +50,6 @@ export function tram(c: CanvasRenderingContext2D, parts: { x: number; y: number;
 
 export function person(c: CanvasRenderingContext2D, x: number, y: number, r: number, col: string, alpha = 1) {
   c.globalAlpha = alpha;
-  c.fillStyle = 'rgba(0,0,0,.15)'; c.beginPath(); c.arc(x + r * 0.3, y + r * 0.35, r, 0, Math.PI * 2); c.fill();
   c.fillStyle = col; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
   c.globalAlpha = 1;
 }
@@ -66,7 +66,7 @@ export function bike(c: CanvasRenderingContext2D, x: number, y: number, ang: num
 export function bay(c: CanvasRenderingContext2D, x: number, y: number, ang: number, len: number, w: number, k: number, occ: boolean, pulse = 0, pulseCol = COL.free) {
   c.save(); c.translate(x, y); c.rotate(ang);
   const L = len * k, Wd = w * k;
-  c.fillStyle = occ ? 'rgba(120,126,136,.20)' : 'rgba(46,158,91,.30)';
+  c.fillStyle = occ ? 'rgba(120,126,136,.16)' : 'rgba(30,144,102,.22)';
   c.fillRect(-L / 2, -Wd / 2, L, Wd);
   c.strokeStyle = 'rgba(255,255,255,.95)'; c.lineWidth = Math.max(1, 0.18 * k);
   c.beginPath(); c.moveTo(-L / 2, -Wd / 2); c.lineTo(-L / 2, Wd / 2); c.moveTo(L / 2, -Wd / 2); c.lineTo(L / 2, Wd / 2); c.stroke();
@@ -81,7 +81,7 @@ export function bay(c: CanvasRenderingContext2D, x: number, y: number, ang: numb
 
 /** Stairs down to the garage. */
 export function stairs(c: CanvasRenderingContext2D, x: number, y: number, s: number, hot = false) {
-  c.fillStyle = hot ? '#1f5fbf' : COL.garage; rrect(c, x - s, y - s, 2 * s, 2 * s, s * 0.35); c.fill();
+  c.fillStyle = hot ? '#111214' : COL.garage; rrect(c, x - s, y - s, 2 * s, 2 * s, s * 0.35); c.fill();
   c.strokeStyle = '#fff'; c.lineWidth = Math.max(1, s * 0.18); c.beginPath();
   c.moveTo(x - s * 0.6, y + s * 0.5); c.lineTo(x - s * 0.2, y + s * 0.5); c.lineTo(x - s * 0.2, y + s * 0.1); c.lineTo(x + s * 0.2, y + s * 0.1); c.lineTo(x + s * 0.2, y - s * 0.3); c.lineTo(x + s * 0.6, y - s * 0.3);
   c.stroke();

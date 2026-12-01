@@ -39,7 +39,12 @@ export class LivePanel {
     const t0 = this.hist[0].t, t1 = Math.max(t0 + 60, this.hist[this.hist.length - 1].t);
     const max = Math.max(1, ...this.hist.flatMap((h) => ps.map((s) => h.v[s.key] ?? 0)));
     const X = (t: number) => ((t - t0) / (t1 - t0)) * 300, Y = (v: number) => 50 - (v / max) * 44;
-    g.innerHTML = ps.map((s) => `<polyline fill="none" stroke="${s.color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round" points="${this.hist.map((h) => `${X(h.t).toFixed(1)},${Y(h.v[s.key] ?? 0).toFixed(1)}`).join(' ')}"/>`).join('')
-;
+    // thick round-capped lines with a soft fade under each, like the transit-map lines of the design
+    g.innerHTML = ps.map((s, i) => {
+      const pts = this.hist.map((h) => `${X(h.t).toFixed(1)},${Y(h.v[s.key] ?? 0).toFixed(1)}`);
+      return `<defs><linearGradient id="lg${i}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${s.color}" stop-opacity=".22"/><stop offset="1" stop-color="${s.color}" stop-opacity="0"/></linearGradient></defs>
+        <polygon fill="url(#lg${i})" points="${X(this.hist[0].t).toFixed(1)},54 ${pts.join(' ')} ${X(this.hist[this.hist.length - 1].t).toFixed(1)},54"/>
+        <polyline fill="none" stroke="${s.color}" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round" points="${pts.join(' ')}"/>`;
+    }).join('');
   }
 }

@@ -5,11 +5,12 @@ import { stripOffsets, treeDots, segName } from '../model/block';
 import { junctionRadius } from './life';
 import { gardenPaths } from '../model/walk';
 import { lrtAlignment } from './lrt';
+import { grainCanvas } from './paper';
 
 export const C: Record<StripKind | 'land' | 'bld' | 'green' | 'road' | 'path', string> = {
-  land: '#f1ede3', bld: '#e3ded4', green: '#cfe6b8', road: '#ffffff',
-  sidewalk: '#faf8f3', lane: '#d6d9de', bus: '#f2c4bd', bike: '#a9dcb8', parking: '#c9cdd3', median: '#c6e0ae', planting: '#b5d79b',
-  lrt: '#cfc3d9', platform: '#e9e2f0', ramp: '#d6d9de', path: '#e8dcc0',
+  land: '#efece6', bld: '#dcd8d0', green: '#cfe2c4', road: '#f8f6f1',
+  sidewalk: '#f8f6f1', lane: '#d8d8db', bus: '#bfe1d2', bike: '#bcdcf0', parking: '#cfd0d4', median: '#cfe2c4', planting: '#bcd8aa',
+  lrt: '#ddcbe7', platform: '#f1e8f5', ramp: '#d8d8db', path: '#e9dcc0',
 };
 
 export type StripsOf = (seg: Seg) => Strip[];
@@ -69,10 +70,11 @@ export class BaseMap {
     for (const g of B.raw.background.green) { this.path(flat(g), true, ctx); ctx.fill(); }
     ctx.strokeStyle = C.road; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     for (const s of B.raw.background.streets) { ctx.lineWidth = (s.type === 'שדרות' ? 22 : 12) * k; this.path(flat(s.pts), false, ctx); ctx.stroke(); }
-    ctx.fillStyle = 'rgba(60,50,30,.10)';
-    for (const b of B.raw.background.buildings) { ctx.save(); ctx.translate(2 * this.dpr, 2.5 * this.dpr); this.path(flat(b), true, ctx); ctx.fill(); ctx.restore(); }
-    ctx.fillStyle = C.bld; ctx.strokeStyle = '#d4cec2'; ctx.lineWidth = 1;
-    for (const b of B.raw.background.buildings) { this.path(flat(b), true, ctx); ctx.fill(); ctx.stroke(); }
+    // buildings: flat, no outlines, a faint offset print shadow
+    ctx.fillStyle = 'rgba(60,50,30,.06)';
+    for (const b of B.raw.background.buildings) { ctx.save(); ctx.translate(1.5 * this.dpr, 2 * this.dpr); this.path(flat(b), true, ctx); ctx.fill(); ctx.restore(); }
+    ctx.fillStyle = C.bld;
+    for (const b of B.raw.background.buildings) { this.path(flat(b), true, ctx); ctx.fill(); }
     // streets: sidewalks first, then the carriageway, then junction discs
     for (const pass of [['sidewalk', 'planting'], ['median', 'lane', 'bus', 'bike', 'parking']]) {
       for (const seg of B.segs) {
@@ -174,6 +176,16 @@ export class BaseMap {
       ctx.fillStyle = L.color; ctx.fillText(label, x, y - r - 5 * this.dpr);
       ctx.globalAlpha = 1;
     }
+    // the block is the subject: everything outside its outline fades toward the paper, with a soft edge
+    if (B.boundary.length > 2) {
+      const ring = (grow: number) => offsetRing(B.boundary, grow);
+      for (const [grow, a] of [[0, 0.1], [6, 0.1], [14, 0.1], [26, 0.12]] as [number, number][]) {
+        ctx.save(); ctx.beginPath(); ctx.rect(0, 0, c.width, c.height);
+        const r = ring(grow); r.forEach((p, i) => (i ? ctx.lineTo(this.X(p[0]), this.Y(p[1])) : ctx.moveTo(this.X(p[0]), this.Y(p[1])))); ctx.closePath();
+        ctx.fillStyle = `rgba(239,236,230,${a})`; ctx.fill('evenodd'); ctx.restore();
+      }
+    }
+    grainCanvas(ctx, c.width, c.height, 0.06);
     this.bg = c;
   }
 
@@ -211,3 +223,10 @@ export class BaseMap {
 import { mkPoly } from '../engine/geom';
 const cache = new WeakMap<Pt[], ReturnType<typeof mkPoly>>();
 export function polyOf(pts: Pt[]) { let p = cache.get(pts); if (!p) { p = mkPoly(pts); cache.set(pts, p); } return p; }
+
+/** A closed ring grown outward by d metres (vertices pushed away from the centroid; fine for convex-ish blocks). */
+function offsetRing(ring: Pt[], d: number): Pt[] {
+  if (!d) return ring;
+  let cx = 0, cy = 0; for (const p of ring) { cx += p[0]; cy += p[1]; } cx /= ring.length; cy /= ring.length;
+  return ring.map((p) => { const dx = p[0] - cx, dy = p[1] - cy, L = Math.hypot(dx, dy) || 1; return [p[0] + (dx / L) * d, p[1] + (dy / L) * d] as Pt; });
+}

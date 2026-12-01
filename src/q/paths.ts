@@ -7,6 +7,7 @@ import { baseGraph, evaluate, snap, routeWalk, gardenPolys, anchorTime, type Pas
 import { makePage, tabs, fmt, animate, legend, openPop, closePop } from '../app/page';
 import { person, COL } from '../ui/draw';
 import { Life } from '../ui/life';
+import { icon } from '../ui/icons';
 import { rand } from '../ui/particles';
 import { assign, specFromSettings } from '../model/assign';
 
@@ -39,10 +40,10 @@ export function mountPaths(host: HTMLElement, B: Block) {
   const dm = (v: number, b: number) => { const x = (v - b) * 60; return Math.abs(x) < 3 ? '<span class="d0">כמו היום</span>' : `<span class="${x < 0 ? 'dg' : 'dr'}">${x < 0 ? '−' : '+'}${fmt(Math.abs(x))} שניות לעומת היום</span>`; };
   function renderKpi() {
     page.kpi.innerHTML = `
-      <div class="good"><b>${fmt(res.toGarden, 1)}</b>דקות מהבית לגינה<small>ממוצע לכל הבתים בבלוק. ${dm(res.toGarden, base.toGarden)}</small></div>
-      <div><b>${fmt(res.toBus, 1)}</b>דקות לתחנת האוטובוס הקרובה<small>${dm(res.toBus, base.toBus)}</small></div>
-      <div><b>${fmt(res.cross, 1)}</b>דקות לחצות את הבלוק<small>מנקודה ברחוב מקיף לנקודה ברחוב מקיף אחר. ${dm(res.cross, base.cross)}</small></div>
-      <div class="good"><b>${fmt(res.gainers)}</b>בתים שחוסכים דקה או יותר<small>מתוך ${fmt(res.doorAnchors.length)}, בדרך לגינה או לתחנה</small></div>`;
+      <div class="good">${icon('walk')}<b>${fmt(res.toGarden, 1)}</b>דקות מהבית לגינה<small>ממוצע לכל הבתים בבלוק. ${dm(res.toGarden, base.toGarden)}</small></div>
+      <div>${icon('bus')}<b>${fmt(res.toBus, 1)}</b>דקות לתחנת האוטובוס הקרובה<small>${dm(res.toBus, base.toBus)}</small></div>
+      <div>${icon('walk')}<b>${fmt(res.cross, 1)}</b>דקות לחצות את הבלוק<small>מנקודה ברחוב מקיף לנקודה ברחוב מקיף אחר. ${dm(res.cross, base.cross)}</small></div>
+      <div class="good">${icon('walk')}<b>${fmt(res.gainers)}</b>בתים שחוסכים דקה או יותר<small>מתוך ${fmt(res.doorAnchors.length)}, בדרך לגינה או לתחנה</small></div>`;
   }
   function renderTools() {
     page.tools.innerHTML = drawing
@@ -136,15 +137,15 @@ export function mountPaths(host: HTMLElement, B: Block) {
     // passages
     ctx.setLineDash([6 * m.dpr, 4 * m.dpr]); ctx.strokeStyle = '#e8590c'; ctx.lineWidth = 4 * m.dpr;
     for (const p of res.wg.passages) { m.path(p.pts); ctx.stroke(); }
-    if (drawing?.length) { ctx.strokeStyle = '#1f5fbf'; m.path(drawing); ctx.stroke(); }
+    if (drawing?.length) { ctx.strokeStyle = '#111214'; m.path(drawing); ctx.stroke(); }
     ctx.setLineDash([]);
-    for (const p of drawing ?? []) m.dot(p[0], p[1], 4 * m.dpr, '#1f5fbf');
+    for (const p of drawing ?? []) m.dot(p[0], p[1], 4 * m.dpr, '#111214');
     // random crossings
     for (const t of trips) {
       const al = Math.max(0, 1 - t.t / 3.4);
-      ctx.strokeStyle = `rgba(31,95,191,${0.75 * al})`; ctx.lineWidth = 3 * m.dpr; m.path(t.pts); ctx.stroke();
+      ctx.strokeStyle = `rgba(17,18,20,${0.75 * al})`; ctx.lineWidth = 3 * m.dpr; m.path(t.pts); ctx.stroke();
       const e = t.pts[t.pts.length - 1];
-      ctx.fillStyle = `rgba(31,95,191,${al})`; ctx.font = `700 ${Math.round(12 * m.dpr)}px Heebo, Arial`; ctx.textAlign = 'center';
+      ctx.fillStyle = `rgba(17,18,20,${al})`; ctx.font = `700 ${Math.round(12 * m.dpr)}px Heebo, Arial`; ctx.textAlign = 'center';
       ctx.fillText(t.label, m.X(e[0]), m.Y(e[1]) - 8 * m.dpr);
     }
     for (const r of homeRoutes) { ctx.strokeStyle = 'rgba(28,31,36,.85)'; ctx.lineWidth = 3.5 * m.dpr; m.path(r); ctx.stroke(); }
@@ -153,7 +154,7 @@ export function mountPaths(host: HTMLElement, B: Block) {
       const s = res.garden[i];
       const col = s < 60 ? '#2e9e5b' : s < 120 ? '#e0a100' : '#e8590c';
       m.dot(a.p[0], a.p[1], (i === focus ? 5.5 : 3.6) * m.dpr, col);
-      if (base.garden[i] - s >= 30 || base.bus[i] - res.bus[i] >= 30) { ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 1.5 * m.dpr; ctx.beginPath(); ctx.arc(m.X(a.p[0]), m.Y(a.p[1]), 6 * m.dpr, 0, Math.PI * 2); ctx.stroke(); }
+      if (base.garden[i] - s >= 30 || base.bus[i] - res.bus[i] >= 30) { ctx.strokeStyle = '#111214'; ctx.lineWidth = 1.5 * m.dpr; ctx.beginPath(); ctx.arc(m.X(a.p[0]), m.Y(a.p[1]), 6 * m.dpr, 0, Math.PI * 2); ctx.stroke(); }
     });
     life.draw(m);
     life.drawSignals(m);

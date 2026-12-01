@@ -4,6 +4,7 @@ import { cloneSet, stripsFor, fits, whyNot, isStreet } from '../model/block';
 import { assign, specFromSettings, type Result } from '../model/assign';
 import { makePage, tabs, fmt, delta, animate, openPop, closePop, legend, stripSwatch, live } from '../app/page';
 import { Life } from '../ui/life';
+import { icon } from '../ui/icons';
 import { C } from '../ui/basemap';
 import { vehicle, person, bike, COL } from '../ui/draw';
 import { renderSection } from '../ui/section';
@@ -49,11 +50,11 @@ export function mountLanes(host: HTMLElement, B: Block) {
     const baseBus = base.buses.reduce((s, b) => s + b.time, 0) / base.buses.length / 60;
     const L = LRT_ST ? res.lrt[LRT_ST] : undefined;
     page.kpi.innerHTML = `
-      <div class="good"><b>${fmt(f.road.act)}</b>אנשים בשעה בכביש של ${name}<small>ברכב, בתחבורה ציבורית ובאופניים, מתוך ${fmt(f.road.cap)} שהכביש יכול להעביר. ${delta(f.road.cap, f0.road.cap, true)}</small></div>
-      <div class="${f.walk.over ? 'bad' : ''}"><b>${fmt(f.walk.act)}</b>הולכים בשעה על המדרכות<small>מדרכה ${fmt(f.walk.width, 1)} מ', יכולה להעביר ${fmt(f.walk.cap)} בנוחות. ${delta(f.walk.cap, f0.walk.cap, true)}</small></div>
-      <div><b>${fmt(res.meanDelay)}</b>שניות המתנה לרכב בצמתים<small>${delta(res.meanDelay, base.meanDelay, false, ' ש\'')}</small></div>
-      <div><b>${busT.length < res.buses.length ? '—' : fmt(avgBus, 1)}</b>דקות לאוטובוס לחצות את האזור<small>${busT.length < res.buses.length ? `<span class="dr">${res.buses.length - busT.length} קווים בלי נתיב בכיוון שלהם</span>` : delta(avgBus, baseBus, false, ' דק\'', 1)}</small></div>
-      ${L ? `<div class="${L.crowded ? 'bad' : 'good'}"><b>${fmt(L.riders.fwd + L.riders.back)}</b>נוסעים בשעה ב${L.name}<small>רכבת כל ${fmt(L.headway)} דקות, ${fmt(L.cap)} מקומות בשעה לכל כיוון. בתחנת ${B.cfg.streets[LRT_ST!].lrt!.station.name}: ${fmt(L.on)} עולים ו-${fmt(L.off)} יורדים.${L.crowded ? ' <span class="dr">צפוף: יש יותר נוסעים ממקומות.</span>' : ''}</small></div>` : ''}`;
+      <div class="good">${icon('car')}<b>${fmt(f.road.act)}</b>אנשים בשעה בכביש של ${name}<small>ברכב, בתחבורה ציבורית ובאופניים, מתוך ${fmt(f.road.cap)} שהכביש יכול להעביר. ${delta(f.road.cap, f0.road.cap, true)}</small></div>
+      <div class="${f.walk.over ? 'bad' : ''}">${icon('walk')}<b>${fmt(f.walk.act)}</b>הולכים בשעה על המדרכות<small>מדרכה ${fmt(f.walk.width, 1)} מ', יכולה להעביר ${fmt(f.walk.cap)} בנוחות. ${delta(f.walk.cap, f0.walk.cap, true)}</small></div>
+      <div>${icon('clock')}<b>${fmt(res.meanDelay)}</b>שניות המתנה לרכב בצמתים<small>${delta(res.meanDelay, base.meanDelay, false, ' ש\'')}</small></div>
+      <div>${icon('bus')}<b>${busT.length < res.buses.length ? '—' : fmt(avgBus, 1)}</b>דקות לאוטובוס לחצות את האזור<small>${busT.length < res.buses.length ? `<span class="dr">${res.buses.length - busT.length} קווים בלי נתיב בכיוון שלהם</span>` : delta(avgBus, baseBus, false, ' דק\'', 1)}</small></div>
+      ${L ? `<div class="${L.crowded ? 'bad' : 'good'}">${icon('rail')}<b>${fmt(L.riders.fwd + L.riders.back)}</b>נוסעים בשעה ב${L.name}<small>רכבת כל ${fmt(L.headway)} דקות, ${fmt(L.cap)} מקומות בשעה לכל כיוון. בתחנת ${B.cfg.streets[LRT_ST!].lrt!.station.name}: ${fmt(L.on)} עולים ו-${fmt(L.off)} יורדים.${L.crowded ? ' <span class="dr">צפוף: יש יותר נוסעים ממקומות.</span>' : ''}</small></div>` : ''}`;
   }
 
   function renderBelow() {
@@ -105,7 +106,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
       <div class="prow"><label class="chk"><input type="checkbox" data-b="bike" ${s.bike ? 'checked' : ''} ${!s.bike && !ok({ bike: true }) ? `disabled title="${why({ bike: true })}"` : ''}> שביל אופניים</label>
         <span class="step">חניה ${btn('parking', -1, s.parking <= 0)}<b>${['אין', 'צד אחד', 'שני צדדים'][s.parking]}</b>${btn('parking', 1, s.parking >= 2 || !ok({ parking: s.parking + 1 }), why({ parking: s.parking + 1 }))}</span></div>
       ${L ? `<div class="prow lrt"><label class="chk"><input type="checkbox" id="lrt" ${s.lrt ? 'checked' : ''}> רכבת קלה (${L.name})</label>
-        ${s.lrt ? `<label class="mini">רכבת כל <input type="range" id="hw" min="${L.headways[0]}" max="${L.headways[1]}" step="1" value="${s.lrtHeadway ?? L.headway}"><b id="hwv">${s.lrtHeadway ?? L.headway}</b> דק'</label>` : ''}</div>` : ''}
+        ${s.lrt ? `<label class="mini rail">רכבת כל <input type="range" id="hw" min="${L.headways[0]}" max="${L.headways[1]}" step="1" value="${s.lrtHeadway ?? L.headway}"><b id="hwv">${s.lrtHeadway ?? L.headway}</b> דק'</label>` : ''}</div>` : ''}
       ${note ? `<p class="warn small">${note}</p>` : ''}
       <p class="muted small">החתך המלא, עם הרוחבות והמספרים, מתחת למפה.</p>`);
     page.pop.querySelectorAll<HTMLButtonElement>('button[data-k]').forEach((b) => (b.onclick = () => { const k = b.dataset.k as 'fwd' | 'back' | 'parking'; s[k] = Math.max(0, Math.min(2, s[k] + +b.dataset.d!)); note = ''; changed(); }));
@@ -150,7 +151,7 @@ export function mountLanes(host: HTMLElement, B: Block) {
   };
   page.ctx.textContent = 'לחצו על רחוב במפה (או על אחד הכפתורים מתחת) כדי לשנות את הנתיבים שלו. הקו הכחול על הרחוב סופר את מי שעובר בו.';
   const cs = document.createElement('label');
-  cs.className = 'mini'; cs.title = 'כמות התנועה שנכנסת לאזור, ביחס להנחה של שעת השיא';
+  cs.className = 'mini car'; cs.title = 'כמות התנועה שנכנסת לאזור, ביחס להנחה של שעת השיא';
   cs.innerHTML = `תנועה <input type="range" min="0.6" max="1.4" step="0.05" value="1"><b>100%</b>`;
   const csI = cs.querySelector('input')!;
   csI.oninput = () => { cs.querySelector('b')!.textContent = `${Math.round(+csI.value * 100)}%`; };
@@ -230,12 +231,12 @@ export function mountLanes(host: HTMLElement, B: Block) {
   animate(page, (dt) => { life.step(dt); count(page.sim.t); }, () => {
     const m = page.map, c = m.ctx;
     m.drawBase();
-    for (const seg of B.bySt[sel]) m.outline(seg, 'rgba(31,95,191,.55)');
+    for (const seg of B.bySt[sel]) m.outline(seg, 'rgba(17,18,20,.55)');
     life.draw(m);
     life.drawSignals(m);
     if (line) {
       const { p, half } = line;
-      c.strokeStyle = '#1f5fbf'; c.lineWidth = 3 * m.dpr; c.setLineDash([5 * m.dpr, 3 * m.dpr]);
+      c.strokeStyle = '#111214'; c.lineWidth = 3 * m.dpr; c.setLineDash([5 * m.dpr, 3 * m.dpr]);
       c.beginPath(); c.moveTo(m.X(p.x - p.dy * half), m.Y(p.y + p.dx * half)); c.lineTo(m.X(p.x + p.dy * half), m.Y(p.y - p.dx * half)); c.stroke(); c.setLineDash([]);
     }
     panel?.update(page.sim.t, rates(page.sim.t));
